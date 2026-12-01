@@ -46,5 +46,6 @@ export let notificationTypeList = [
 ]
 
 export let getLabel = (name) => {
-    return notificationTypeList.find(item => item.name === name)?.label || name;
+    // 旧配置中的通知类型可能已从可选列表移除。
+    return notificationTypeList.find(item => item.name === name)?.label ?? '已移除的通知类型';
 }

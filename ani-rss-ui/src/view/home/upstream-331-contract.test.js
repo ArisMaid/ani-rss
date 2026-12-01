@@ -105,6 +105,9 @@ describe('upstream v3.3.1 frontend contracts', () => {
     expect(configData.login.isDefault).toBe(false)
     expect(notificationTypeList.some(item => item.name === 'ASTRBOT')).toBe(true)
     expect(getLabel('ASTRBOT')).toBe('AstrBot')
+    expect(notificationTypeList.some(item => item.name === 'SYSTEM')).toBe(true)
+    expect(getLabel('SYSTEM')).toBe('系统通知')
+    expect(getLabel('LEGACY_REMOVED_TYPE')).toBe('已移除的通知类型')
 
     const config = {
       notificationTemplate: '${text}',

@@ -5,7 +5,7 @@
 
     <groupId>ani.rss</groupId>
     <artifactId>ani-rss</artifactId>
-    <version>3.3.1.81</version>
+    <version>3.3.3.82</version>
 
     <name>ani-rss</name>
     <inceptionYear>2025</inceptionYear>
@@ -18,7 +18,7 @@
     <packaging>pom</packaging>
     <properties>
         <java.version>17</java.version>
-        <spring-ai.version>2.1.0-M1</spring-ai.version>
+        <spring-ai.version>2.1.0</spring-ai.version>
         <logback.version>1.6.6</logback.version>
         <commons-compress.version>1.27.1</commons-compress.version>
         <bouncycastle.version>1.84</bouncycastle.version>
@@ -65,17 +65,17 @@
             <dependency>
                 <groupId>org.mnode.ical4j</groupId>
                 <artifactId>ical4j</artifactId>
-                <version>4.4.0</version>
+                <version>4.5.0</version>
             </dependency>
             <dependency>
                 <groupId>org.commonmark</groupId>
                 <artifactId>commonmark</artifactId>
-                <version>0.32.0</version>
+                <version>0.33.0</version>
             </dependency>
             <dependency>
                 <groupId>wushuo.tmdb.api</groupId>
                 <artifactId>tmdb-api</artifactId>
-                <version>1.0.10</version>
+                <version>1.0.11</version>
             </dependency>
             <dependency>
                 <groupId>ebml.reader</groupId>
@@ -95,7 +95,7 @@
             <dependency>
                 <groupId>org.jsoup</groupId>
                 <artifactId>jsoup</artifactId>
-                <version>1.23.2</version>
+                <version>1.24.1</version>
             </dependency>
             <dependency>
                 <groupId>com.dampcake</groupId>
@@ -107,7 +107,7 @@
             <dependency>
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-                <version>3.2.0</version>
+                <version>3.2.1</version>
             </dependency>
             <dependency>
                 <groupId>io.swagger.core.v3</groupId>

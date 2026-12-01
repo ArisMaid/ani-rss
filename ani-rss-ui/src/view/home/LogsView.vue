@@ -309,7 +309,6 @@ const confirmclearLogs = async () => {
   padding: 8px 12px;
   border-bottom: 1px solid var(--el-border-color-light);
   color: var(--el-text-color-secondary);
-  background-color: var(--el-fill-color-extra-light);
   font-size: 12px;
 }
 

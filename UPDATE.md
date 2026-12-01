@@ -1,3 +1,9 @@
+# v3.3.3.82
+
+- 按功能同步上游 v3.3.2 至 v3.3.3：全面优化 Bangumi 搜索、合集下载、订阅管理、下载预览、批量添加及日志列弹窗与响应式布局（含合集三步引导条与已选种子文件卡片、订阅管理选中计数与桌面/移动端工具栏适配、下载预览工具栏与页脚分隔等），同时继续保留 fork 的 `SafeImageView` 安全封面加载、`el-scrollbar always`、合集 `.torrent` 上传校验及预览种子位置查看能力。
+- 补齐 `NotificationController` 未知通知类型空值保护与前端 `getLabel` 兜底文案（`已移除的通知类型`）；因本 fork 仍向 Windows 用户交付 `ani-rss.exe`（`--gui` 托盘启动），明确保留 `--gui`、`SystemTrayUtil` 与 `SYSTEM` 系统通知渠道，不移植上游托盘与系统通知移除改动。
+- 依赖升级：Spring AI 升级至 `2.1.0` 正式版（替代 `2.1.0-M1`），同步 Hutool `5.8.48`、ical4j `4.5.0`、CommonMark `0.33.0`、tmdb-api `1.0.11`、jsoup `1.24.1`、springdoc `3.2.1`、Element Plus `2.14.9` 与 Vite `8.4.0`。继续维持 Java 17、`ani-rss.jar` / `ani-rss.exe` 与 temurin/OpenJ9/ARM32 多架构发布合同。
+
 # v3.3.1.81
 
 - 按功能同步上游 v3.2.55 至 v3.3.1：新增自动剧集偏移类型（`Auto` / `Bangumi`），支持跟随 Bangumi 正篇编号自动计算偏移并同步匹配点格子与集标题；保留 fork 主备 RSS 各自按原始集数独立计算偏移的行为。

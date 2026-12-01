@@ -1,6 +1,12 @@
 # Fork 上游同步规则
 
-## 当前上游基线：v3.3.1
+## 当前上游基线：v3.3.3
+
+fork `3.3.3.82` 按功能对照上游 `v3.3.2–v3.3.3`（`22f98c03`）同步，不整体合并。覆盖 Bangumi 搜索、合集下载、订阅管理、下载预览、批量添加与日志列的弹窗/响应式排版优化、`NotificationController` 未知类型保护与前端 `getLabel` 兜底文案，以及 Spring AI `2.1.0` 正式版、Hutool `5.8.48`、ical4j `4.5.0`、CommonMark `0.33.0`、tmdb-api `1.0.11`、jsoup `1.24.1`、springdoc `3.2.1`、Element Plus `2.14.9`、Vite `8.4.0` 依赖更新。
+
+同步适配与保留合同：因本 fork 仍向 Windows 用户交付带托盘的 `ani-rss.exe`（`launch4j` `<cmdLine>--gui</cmdLine>`），明确保留 `--gui`、`SystemTrayUtil`、`SystemNotification` 与 `SYSTEM` 通知类型，不移植上游移除系统托盘与系统通知的提交（`793960ae`）；`BgmView.vue` 继续通过 `SafeImageView` 加载封面；`CollectionView.vue` 保留 `<el-scrollbar always>`、`api/upload?type=getBase64` 与 `.torrent` 5MB/上传态校验；`PreviewView.vue` 保留 `scrollbar-always-on` 与种子位置弹窗；继续维持 Java 17、`ani-rss.jar` / `ani-rss.exe` 与 temurin/OpenJ9/ARM32 多架构发布合同。详见[工程决策记录](.agents/notes/implemented/architecture/2026-12-01-upstream-v3-3-3-sync.md)与[本次更新](UPDATE.md)。
+
+## 历史上游基线：v3.3.1
 
 fork `3.3.1.81`（`3.3.1.80` 在 `v3.3.1.80` 发布构建中因上游 `wushuo894/ani-rss-macos` 归档已下线返回 404 未发布，随即在 `package.sh` 移除 `macos` profile 并递增至 `.81`）按功能对照上游 `v3.2.55–v3.3.1`（`0ea2d5a3`）同步，不整体合并。覆盖 Bangumi `yyyy-MM` 与线程安全日期解析、重命名保留 `+NCOPED`、qBittorrent 仅调用 `/torrents/start`、自动偏移类型（`AUTO_OFFSET` / `BGM_OFFSET`）、首页删除订阅刷新、AnimeGarden 直连封面、AstrBot 通知与封面上传、通知管理页网格与快捷启停、WASM 播放器按需加载反馈、默认登录凭据按需提醒以及 `--ani-rss-desktop=true` 桌面更新暂存。
 

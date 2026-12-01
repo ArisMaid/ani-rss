@@ -73,14 +73,14 @@ class UpgradeSchedulerDecisionTest {
         prior=System.getProperty("CONFIG"); System.setProperty("CONFIG",directory.resolve("config").toString()); DatabaseManager.close(); original=ConfigUtil.snapshot();
         var settings=new UpgradeSettings(); settings.setLibraryIds(List.of("lib")); settings.setReserveBytes(0); settings.setTvRoot(Files.createDirectory(directory.resolve("library")).toString());
         ConfigUtil.CONFIG.setUpgrade(settings).setUpgradeMode(UpgradeMode.AUTOMATIC).setUpgradeModeRevision(1L);
-        repository=new UpgradeRepository(); space=spy(new SpaceReservationService()); commits=new UpgradeCommitService(repository,new LibraryPathMappingService(),space);
+        repository=new UpgradeRepository(); space=spy(new SpaceReservationService()); commits=new UpgradeCommitService(repository,new LibraryPathMappingService(),space,mock(MediaInventoryService.class));
         policy=new QualityPolicyEngine.Policy(); policy.setId("p"); policy.setDimensions(List.of(QualityPolicyEngine.Dimension.RESOLUTION)); savePolicy();
         Campaign campaign=new Campaign(); campaign.setId("c"); campaign.setLibraryId("lib"); campaign.setPolicyId("p"); campaign.setStartDate("2024-01-01"); campaign.setEndDate("2024-12-31");
         repository.save("upgrade_campaigns","c",null,null,"ENABLED",1,campaign);
         target=new Target(); target.setId("t"); target.setSubjectId("100"); target.setLibraryId("lib"); target.setPremiereDate("2024-04-01"); target.setSeason(1); target.setOutputRoot(settings.getTvRoot());
         repository.save("upgrade_targets","t","lib","100:lib","MONITORING",1,target);
         preferred=release("a",2160); alternative=release("b",1080);
-        downloads=mock(UpgradeDownloadService.class); var emby=mock(EmbyLibraryIndexService.class); when(emby.fresh("lib")).thenReturn(true);
+        downloads=mock(UpgradeDownloadService.class); var emby=mock(EmbyLibraryIndexService.class); when(emby.isFresh("lib")).thenReturn(true);
         scheduler=new UpgradeScheduler(repository,new UpgradeCampaignService(repository,new QualityPolicyEngine()),null,emby,mock(ReleaseProvider.class),mock(AiAnalysisClient.class),new QualityPolicyEngine(),downloads,commits,space,null,null,null,mock(UpgradeNotificationService.class));
     }
     @AfterEach void after() { DatabaseManager.close(); BeanUtil.copyProperties(original,ConfigUtil.CONFIG); if(prior==null) System.clearProperty("CONFIG"); else System.setProperty("CONFIG",prior); }

@@ -6,6 +6,10 @@ import java.util.*;
 /** Coverage is measured against chapter facts; a downloaded sample is not full acceptance. */
 public final class UpgradeCoverageService {
     private UpgradeCoverageService() {}
+    static boolean covered(List<Version> versions,String type,String episode) {
+        return versions.stream().map(Version::getAttributes)
+                .anyMatch(release->Objects.equals(type,release.getChapterType())&&release.getEpisodes().contains(episode));
+    }
     public static Map<String,Object> assess(UpgradeRepository repository,Target target,QualityPolicyEngine.Policy policy) {
         var engine=new QualityPolicyEngine(); Set<String> expected=new TreeSet<>(),eligible=new TreeSet<>(),installed=new TreeSet<>();
         String today=java.time.LocalDate.now(java.time.ZoneId.of(ani.rss.util.other.ConfigUtil.snapshot().getUpgrade().getTimezone())).toString();

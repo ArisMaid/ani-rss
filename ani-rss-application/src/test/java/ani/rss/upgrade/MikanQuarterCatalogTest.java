@@ -38,7 +38,7 @@ class MikanQuarterCatalogTest {
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             http.when(()->UpgradeHttp.getText(url)).thenReturn(html);
             assertEquals("777",catalog.exclusionSubject("17"));
-            assertEquals("MIKAN_RSS_LINK_MISSING",assertThrows(UpgradeHttp.SourceFailure.class,()->MikanQuarterCatalog.binding(html,url)).getMessage());
+            assertTrue(MikanQuarterCatalog.binding(html,url).feeds().isEmpty());
         }
     }
     Campaign campaign() {
@@ -67,7 +67,7 @@ class MikanQuarterCatalogTest {
     }
     @Test void verifiedBindingRejectsAmbiguousIdentityAndUnrelatedFeeds() {
         var binding=MikanQuarterCatalog.binding(html(1)+"<a href='/RSS/Bangumi?bangumiId=1&amp;subgroupid=9'>Group RSS</a>","https://mikanani.me/Home/Bangumi/1"); assertEquals("101",binding.subjectId()); assertEquals(1,binding.feeds().size());
-        assertThrows(UpgradeHttp.SourceFailure.class,()->MikanQuarterCatalog.binding(html(2),"https://mikanani.me/Home/Bangumi/1"));
+        assertTrue(MikanQuarterCatalog.binding(html(2),"https://mikanani.me/Home/Bangumi/1").feeds().isEmpty());
         assertThrows(UpgradeHttp.SourceFailure.class,()->MikanQuarterCatalog.binding(html(1)+"<div class='bangumi-info'><a href='https://bangumi.tv/subject/999'>Other</a></div>","https://mikanani.me/Home/Bangumi/1"));
         assertThrows(UpgradeHttp.SourceFailure.class,()->MikanQuarterCatalog.binding(html(1).replace("https://bgm.tv","https://untrusted.example"),"https://mikanani.me/Home/Bangumi/1"));
     }
@@ -102,7 +102,9 @@ class MikanQuarterCatalogTest {
         Target existing=new Target(); existing.setId("old"); existing.setSubjectId("101"); existing.setLibraryId("library"); existing.setPremiereDate("2024-04-03");
         repository.save("upgrade_targets","old","library","101:library","MONITORING",1,existing);
         assertFalse(service.eligible(existing));
-        Campaign second=campaign(); second.setPolicyId(policy.getId()); service.saveCampaign(null,second);
+        Campaign second=campaign(); second.setPolicyId(policy.getId()); second=service.saveCampaign(null,second);
+        assertFalse(service.eligible(existing));
+        subjects.accept(second,subject(1,"2024-03-30"),"BANGUMI_DETAIL",true);
         assertTrue(service.eligible(existing)); assertFalse(existing.isExcluded());
     }
     @Test void cancellationBindingUsesOnlyConfiguredOriginAndReportsSourceFailure() {
@@ -120,6 +122,7 @@ class MikanQuarterCatalogTest {
         Campaign c=campaign(); c.setPolicyId(policy.getId()); c=service.saveCampaign(null,c);
         Target t=new Target(); t.setId("kept"); t.setSubjectId("101"); t.setLibraryId("library"); t.setPremiereDate("2024-04-03");
         repository.save("upgrade_targets","kept","library","101:library","MONITORING",1,t);
+        new SubjectCatalogProvider(repository,catalog).accept(c,subject(1,"2024-04-03"),"BANGUMI_DETAIL",true,"1");
         c.setExcludedMikanSubjects(Map.of("1","101")); c=service.saveCampaign(c.getId(),c);
         assertFalse(service.eligible(t)); assertTrue(service.excludedBySelection(t));
         assertEquals(2,repository.get("upgrade_targets","kept",Target.class).orElseThrow().getRevision());
@@ -137,19 +140,19 @@ class MikanQuarterCatalogTest {
             verify(mikan,times(2)).catalog(any()); // Menu plus directory, no cold score or subscription path.
         }
     }
-    @Test void premiereScopeExcludesLongRunningShowsAndPreservesExclusionsAndManualFeeds() {
+    @Test void quarterMembershipKeepsLongRunningShowsExclusionsAndManualFeeds() {
         when(mikan.catalog(any())).thenReturn(directory(3)); Campaign c=campaign(); var subjects=new SubjectCatalogProvider(repository,catalog);
         Target priorTarget=new Target(); priorTarget.setId("prior"); priorTarget.setSubjectId("102"); priorTarget.setLibraryId("library"); priorTarget.setExcluded(true); priorTarget.setRssUrls(List.of("https://example.com/manual.xml")); repository.save("upgrade_targets","prior","library","102:library","MONITORING",1,priorTarget);
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             http.when(()->UpgradeHttp.getText(anyString())).thenAnswer(inv->html(Integer.parseInt(((String)inv.getArgument(0)).replaceAll(".*/",""))));
             http.when(()->UpgradeHttp.get(anyString(),anyMap())).thenAnswer(inv->{ int id=Integer.parseInt(((String)inv.getArgument(0)).replaceAll(".*/",""))-100; return subject(id,id==1?"1996-01-08":id==3?"unknown":"2024-04-03"); });
-            assertTrue(catalog.scanStep(c,subjects)); assertTrue(repository.identity("upgrade_targets","101:library",Target.class).isEmpty());
+            assertTrue(catalog.scanStep(c,subjects)); assertTrue(repository.identity("upgrade_targets","101:library",Target.class).isPresent());
             Target kept=repository.get("upgrade_targets","prior",Target.class).orElseThrow(); assertTrue(kept.isExcluded()); assertEquals(2,kept.getRssUrls().size()); assertTrue(kept.getAliases().contains("Animation 2"));
             assertEquals("WAITING_PREMIERE_EVIDENCE",repository.identity("upgrade_targets","103:library",Target.class).orElseThrow().getState());
         }
     }
     @Test void retryDoesNotAdvanceTheFailedItemAndSchemaFailureStaysVisibleInCombinedCoverage() {
-        when(mikan.catalog(any())).thenReturn(directory(2)); Campaign c=campaign(); var subjects=new SubjectCatalogProvider(repository,catalog);
+        when(mikan.catalog(any())).thenReturn(directory(2)); Campaign c=campaign(); c.setIncludeBangumiSupplement(true); var subjects=new SubjectCatalogProvider(repository,catalog);
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             http.when(()->UpgradeHttp.getText("https://mikanani.me/Home/Bangumi/1")).thenReturn(html(1));
             http.when(()->UpgradeHttp.getText("https://mikanani.me/Home/Bangumi/2")).thenThrow(new UpgradeHttp.SourceFailure("UPSTREAM_UNAVAILABLE",true));

@@ -7,6 +7,9 @@ import java.util.List;
 @Data
 public class UpgradeSettings implements java.io.Serializable {
     private static final long serialVersionUID = 1L;
+    public static final String LOCAL_LIBRARY_ID = "LOCAL";
+    private String mediaSourceMode = LOCAL_LIBRARY_ID;
+    private boolean autoCleanStaging = true;
     private String defaultPolicyId;
     private boolean notifications;
     private String embyUrl = "";
@@ -36,7 +39,14 @@ public class UpgradeSettings implements java.io.Serializable {
     private int noProgressHours = 6;
     private int downloadTimeoutHours = 72;
     private String timezone = "Asia/Shanghai";
+    static boolean blank(String value) { return value == null || value.isBlank(); }
+
+    public boolean hasLocalRoots() { return !blank(tvRoot) || !blank(movieRoot); }
+
+    public boolean isEmbyConfigured() { return !blank(embyUrl) && !blank(embyApiKey) && !libraryIds.isEmpty(); }
+
     public boolean hasLibrary(String libraryId) {
+        if (LOCAL_LIBRARY_ID.equals(libraryId)) return hasLocalRoots();
         return !UpgradeCampaignService.monitorOnly(libraryId) && libraryIds.contains(libraryId);
     }
 

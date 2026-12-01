@@ -14,6 +14,10 @@ import java.util.concurrent.*;
 
 @Service
 public class MediaVerificationService {
+    static int resolutionTier(int width,int height) {
+        return width>=3840&&height>=1600?2160:width>=1920&&height>=800?1080:height;
+    }
+
     private static final ExecutorService READERS=Executors.newCachedThreadPool(r->{ Thread t=new Thread(r,"upgrade-process-output"); t.setDaemon(true); return t; });
     public record Verified(Release attributes,long size,long modifiedAt,String fileKey,String sha256) {
         public Verified { attributes=UpgradeModels.snapshot(attributes,Release.class); }
@@ -34,7 +38,7 @@ public class MediaVerificationService {
             JsonObject stream=element.getAsJsonObject(); String type=UpgradeHttp.string(stream,"codec_type");
             if("video".equals(type)&&!video) {
                 int width=UpgradeHttp.integer(stream,"width",0),height=UpgradeHttp.integer(stream,"height",0);
-                actual.setResolution(width>=3840&&height>=1600?2160:width>=1920&&height>=800?1080:height); video=true;
+                actual.setResolution(resolutionTier(width,height)); video=true;
                 var dimensions=new UpgradeModels.Evidence("MEDIA_DIMENSIONS","resolution",width+"x"+height+"; tier="+actual.getResolution());
                 dimensions.setVerificationLevel("OBSERVED"); actual.getEvidence().add(dimensions);
                 String codec=UpgradeHttp.string(stream,"codec_name");

@@ -90,7 +90,7 @@ class UpgradeLocalAcceptanceTest {
             for(String title:List.of("[桜都字幕组] Local acceptance - 10 [2160p][CHS][MKV]","[桜都字幕组] Local acceptance - 10 [720p][CHS][MKV]","[绿茶字幕组] Local acceptance - 10 [1080p][CHT][MKV]","[Fallback] Local acceptance - 10 [1080p][CHS][MKV]")) {
                 Release other=analysis.parse(title,"511177","LOCAL_ACCEPTANCE"); other.setTargetId("target"); other.setSourceId("alternative-"+alternative); other.setInfoHash(String.format("%040x",++alternative)); other.setSeason(1); provider.accept(other);
             }
-            var commits=new UpgradeCommitService(repository,paths,space); var downloads=new UpgradeDownloadService(repository,paths,new MediaVerificationService(),analysis,space);
+            var commits=new UpgradeCommitService(repository,paths,space,emby); var downloads=new UpgradeDownloadService(repository,paths,new MediaVerificationService(),analysis,space);
             var scheduler=new UpgradeScheduler(repository,new UpgradeCampaignService(repository,new QualityPolicyEngine()),null,emby,provider,null,new QualityPolicyEngine(),downloads,commits,space,null,null,null,new UpgradeNotificationService(repository));
             scheduler.reanalyzeTarget(target); List<Job> jobs=repository.all("upgrade_jobs","target",null,Job.class); assertEquals(1,jobs.size()); Job job=jobs.get(0); assertEquals(JobState.QUEUED,job.getState());
             scheduler.process(job); assertEquals(JobState.DOWNLOADING,job.getState()); assertTrue(new UpgradeOwnershipService().owns(job));

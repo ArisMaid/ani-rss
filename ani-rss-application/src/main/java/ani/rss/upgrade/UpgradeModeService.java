@@ -18,6 +18,11 @@ public class UpgradeModeService {
         if (config.getUpgradeModeRevision() == null) config.setUpgradeModeRevision(0L);
         if (config.getUpgrade() == null) config.setUpgrade(new UpgradeSettings());
         UpgradeSettings s = config.getUpgrade();
+        if (s.getLibraryIds() == null) s.setLibraryIds(java.util.List.of());
+        if (UpgradeSettings.blank(s.getMediaSourceMode()))
+            s.setMediaSourceMode(!UpgradeSettings.blank(s.getEmbyUrl()) && !s.getLibraryIds().isEmpty() ? "EMBY" : "LOCAL");
+        if (!java.util.Set.of("LOCAL", "EMBY").contains(s.getMediaSourceMode()))
+            throw new IllegalArgumentException("媒体库存来源无效");
         if (s.getDownloadConcurrency() < 1 || s.getDownloadConcurrency() > 20
                 || s.getAiConcurrency() < 1 || s.getAiConcurrency() > 8
                 || s.getAiDailyRequests() < 0 || s.getAiDailyTokens() < 0 || s.getReserveBytes() < 0

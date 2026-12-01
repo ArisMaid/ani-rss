@@ -18,31 +18,44 @@ public final class UpgradeFileCoordinator {
         private Lease() {}
         @Override public void close() { LOCK.unlock(); }
     }
-    public static boolean managed(Ani subscription) {
-        if(persistentConflict(subscription,null)) return true;
-        if(subscription==null||ConfigUtil.CONFIG.getUpgradeMode()!=UpgradeMode.AUTOMATIC||subscription.getBgmUrl()==null) return false;
-        java.util.regex.Matcher m=java.util.regex.Pattern.compile("/subject/(\\d+)(?:/|$|[?#])").matcher(subscription.getBgmUrl());
-        if(!m.find()) return false;
-        String subjectId=m.group(1);
-        UpgradeRepository repository=new UpgradeRepository();
-        var config=ConfigUtil.snapshot();
-        Path save=Path.of(new ani.rss.service.DownloadService().getDownloadPath(subscription,config)).toAbsolutePath().normalize();
-        var campaigns=new UpgradeCampaignService(repository,new QualityPolicyEngine());
-        return repository.targetsForSubject(subjectId).stream()
-                .filter(t->config.getUpgrade().hasLibrary(t.getLibraryId()))
-                .filter(campaigns::eligible)
-                .anyMatch(t->matchesOutput(t,save));
+    private static final java.util.regex.Pattern SUBJECT=java.util.regex.Pattern.compile("/subject/(\\d+)(?:/|$|[?#])");
+
+    public static Optional<Ani> findActiveManualSubscription(String subjectId) {
+        return activeManualSubscriptions(subjectId).stream().findFirst();
     }
+
+    static List<Ani> activeManualSubscriptions(String subjectId) {
+        if(subjectId==null) return List.of();
+        return ani.rss.util.other.AniUtil.ANI_LIST.stream()
+                .filter(ani->Boolean.TRUE.equals(ani.getEnable())&&ani.getBgmUrl()!=null)
+                .filter(ani->{ var match=SUBJECT.matcher(ani.getBgmUrl()); return match.find()&&subjectId.equals(match.group(1)); })
+                .toList();
+    }
+
+    public static boolean managed(Ani subscription) {
+        return persistentConflict(subscription,null);
+    }
+    static final String YIELDED="YIELDED_TO_MANUAL_SUBSCRIPTION";
+
+    static void pauseForManual(UpgradeModels.Job job,UpgradeCommitService commits) {
+        job.setState(UpgradeModels.JobState.PAUSED);
+        job.setReasonCode(YIELDED);
+        job.setMessage("首页手动订阅运行中，自动化已自动让权");
+        job.setRetryAt(System.currentTimeMillis()+900_000L);
+        commits.saveJob(job);
+    }
+
     /** Recovery claims remain authoritative after mode changes and campaign pauses. */
     public static boolean persistentConflict(Ani subscription,UpgradeModels.Release release) {
         if(subscription==null||subscription.getBgmUrl()==null) return false;
         var match=java.util.regex.Pattern.compile("/subject/(\\d+)(?:/|$|[?#])").matcher(subscription.getBgmUrl());
         if(!match.find()) return false;
-        Path save=Path.of(new ani.rss.service.DownloadService().getDownloadPath(subscription,ConfigUtil.snapshot())).toAbsolutePath().normalize();
         var locks=new ChapterCommitLockService();
+        Path save=null;
         for(var target:new UpgradeRepository().targetsForSubject(match.group(1))) {
-            if(!match.group(1).equals(target.getSubjectId())) continue;
-            if(matchesOutput(target,save)&&locks.held(target.getSubjectId(),target.getLibraryId(),target,release)) return true;
+            if(!match.group(1).equals(target.getSubjectId())||!locks.held(target.getSubjectId(),target.getLibraryId(),target,release)) continue;
+            if(save==null) save=Path.of(new ani.rss.service.DownloadService().getDownloadPath(subscription,ConfigUtil.snapshot())).toAbsolutePath().normalize();
+            if(matchesOutput(target,save)) return true;
         }
         return false;
     }
@@ -69,10 +82,20 @@ public final class UpgradeFileCoordinator {
             if(subscription.getUrl()!=null&&!subscription.getUrl().isBlank()) saved.getRssUrls().add(subscription.getUrl());
             repository.save("upgrade_targets",saved.getId(),saved.getLibraryId(),saved.getSubjectId()+":"+saved.getLibraryId(),saved.getState(),1,saved);
         }
+        var settings=ConfigUtil.snapshot().getUpgrade();
         for(var target:repository.targetsForSubject(match.group(1))) {
             boolean moved=false;
+            Path localRoot=null;
+            if(UpgradeSettings.LOCAL_LIBRARY_ID.equals(target.getLibraryId())) {
+                try {
+                    Path root=LocalLibraryIndexService.allowedRoot(next,settings);
+                    new LibraryPathMappingService().requireSafe(next,root,false);
+                    if(java.nio.file.Files.isDirectory(next,java.nio.file.LinkOption.NOFOLLOW_LINKS)) localRoot=root;
+                } catch(java.io.IOException ignored) { /* Keep the previous library location if completion moved outside configured roots. */ }
+            }
             for(var version:repository.all("upgrade_versions",target.getId(),"ACTIVE",UpgradeModels.Version.class)) {
-                if(version.getPath()==null||!Path.of(version.getPath()).toAbsolutePath().normalize().startsWith(previous)) continue;
+                // The local index assigns file identity from the path and reconciles moved files on the next scan.
+                if("LOCAL_ADOPTED".equals(version.getOrigin())||version.getPath()==null||!Path.of(version.getPath()).toAbsolutePath().normalize().startsWith(previous)) continue;
                 Path destination=next.resolve(previous.relativize(Path.of(version.getPath()).toAbsolutePath().normalize()));
                 try {
                     if(!java.nio.file.Files.isRegularFile(destination,java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
@@ -81,7 +104,15 @@ public final class UpgradeFileCoordinator {
                     repository.save("upgrade_versions",version.getId(),target.getId(),null,"ACTIVE",1,version); moved=true;
                 } catch(java.io.IOException e) { repository.event(target.getId(),"MIGRATION_PATH_RECHECK_REQUIRED","完结迁移后的版本路径需要重新核对"); }
             }
-            if(moved||"UNASSIGNED".equals(target.getLibraryId())) { target.setOutputDirectory(next.toString()); target.setFinished(true); target.setRevision(target.getRevision()+1); repository.save("upgrade_targets",target.getId(),target.getLibraryId(),target.getSubjectId()+":"+target.getLibraryId(),target.getState(),target.getRevision(),target); repository.event(target.getId(),"COMPLETION_TARGET_PRESERVED","完结迁移已同步版本位置，持续监控档案保留"); }
+            if(moved||localRoot!=null||"UNASSIGNED".equals(target.getLibraryId())) {
+                target.setOutputDirectory(next.toString());
+                if(localRoot!=null) target.setOutputRoot(localRoot.toString());
+                target.setFinished(true);
+                target.setReachedTopQuality(false); target.setTopQualityPolicyFingerprint(null); target.setNextScan(0);
+                target.setRevision(target.getRevision()+1);
+                repository.save("upgrade_targets",target.getId(),target.getLibraryId(),target.getSubjectId()+":"+target.getLibraryId(),target.getState(),target.getRevision(),target);
+                repository.event(target.getId(),"COMPLETION_TARGET_PRESERVED","完结迁移已同步版本位置，持续监控档案保留");
+            }
         }
     }
 }

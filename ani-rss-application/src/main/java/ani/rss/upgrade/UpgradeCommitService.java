@@ -20,9 +20,10 @@ public class UpgradeCommitService {
     private final UpgradeRepository repository;
     private final LibraryPathMappingService paths;
     private final SpaceReservationService space;
+    private final MediaInventoryService inventory;
     private final ChapterCommitLockService chapterLocks=new ChapterCommitLockService();
-    public UpgradeCommitService(UpgradeRepository repository,LibraryPathMappingService paths,SpaceReservationService space) {
-        this.repository=repository; this.paths=paths; this.space=space;
+    public UpgradeCommitService(UpgradeRepository repository,LibraryPathMappingService paths,SpaceReservationService space,MediaInventoryService inventory) {
+        this.repository=repository; this.paths=paths; this.space=space; this.inventory=inventory;
     }
     public static boolean committing() { return COMMIT.isLocked(); }
     public void saveJob(Job job) {
@@ -46,7 +47,7 @@ public class UpgradeCommitService {
         }
         oldVersions=expanded;
         for(Version old:oldVersions) {
-            new EmbyLibraryIndexService(repository,paths,new ReleaseAnalysisService()).validateAdopted(old);
+            inventory.validateAdopted(old);
             if(repository.all("upgrade_versions",null,"ACTIVE",Version.class).stream().anyMatch(v->Objects.equals(v.getPath(),old.getPath())&&(v.isProtectedVersion()||!Objects.equals(v.getTargetId(),target.getId())))) throw new IOException("OLD_PATH_SHARED_OR_PROTECTED");
             Set<String> coverage=new TreeSet<>();
             for(JobFile file:incoming) {
@@ -119,19 +120,23 @@ public class UpgradeCommitService {
         return row;
     }
     public String comparisonFingerprint(Target target,QualityPolicyEngine.Policy policy,Release release) {
+        return comparisonFingerprint(target,policy,release,false);
+    }
+    String comparisonFingerprint(Target target,QualityPolicyEngine.Policy policy,Release release,boolean archive) {
         JobFile view=new JobFile(); view.setAttributes(release);
         List<Map<String,Object>> protection=repository.all("upgrade_versions",target.getId(),"ACTIVE",Version.class).stream()
                 .filter(v->"VIDEO".equals(v.getKind())&&v.getAttributes()!=null&&Objects.equals(v.getAttributes().getSubjectId(),release.getSubjectId())
                         &&Objects.equals(v.getAttributes().getSeason(),release.getSeason())&&Objects.equals(v.getAttributes().getChapterType(),release.getChapterType())
                         &&Objects.equals(v.getAttributes().getContentEdition(),release.getContentEdition())&&!Collections.disjoint(v.getAttributes().getEpisodes(),release.getEpisodes()))
                 .sorted(Comparator.comparing(Version::getId)).map(v->Map.<String,Object>of("id",v.getId(),"protected",v.isProtectedVersion())).toList();
-        return cn.hutool.crypto.SecureUtil.sha256(GsonStatic.toJson(Map.of("baseline",baseline(target,List.of(view)),"candidate",comparisonFields(release),
-                "policyId",Objects.toString(policy.getId(),""),"policyRevision",policy.getRevision(),"targetRevision",target.getRevision(),"releaseRevision",release.getRevision(),"protection",protection)));
+        String comparison=GsonStatic.toJson(Map.of("baseline",baseline(target,List.of(view)),"candidate",comparisonFields(release),
+                "policyId",Objects.toString(policy.getId(),""),"policyRevision",policy.getRevision(),"targetRevision",target.getRevision(),"releaseRevision",release.getRevision(),"protection",protection));
+        return cn.hutool.crypto.SecureUtil.sha256(archive?"ARCHIVE_ONCE:"+comparison:comparison);
     }
     public static Path allowedRoot(Path path,UpgradeSettings settings) throws IOException {
         List<Path> roots=new ArrayList<>();
         for(var mapping:settings.getEmbyMappings()) roots.add(Path.of(mapping.localRoot()).toAbsolutePath().normalize());
-        for(String root:List.of(settings.getTvRoot(),settings.getMovieRoot())) if(root!=null&&!root.isBlank()) roots.add(Path.of(root).toAbsolutePath().normalize());
+        for(String root:Arrays.asList(settings.getTvRoot(),settings.getMovieRoot())) if(root!=null&&!root.isBlank()) roots.add(Path.of(root).toAbsolutePath().normalize());
         return roots.stream().filter(path.toAbsolutePath().normalize()::startsWith).max(Comparator.comparingInt(Path::getNameCount)).orElseThrow(()->new IOException("OLD_FILE_OUTSIDE_LIBRARY_ROOTS"));
     }
 
@@ -158,10 +163,25 @@ public class UpgradeCommitService {
                                 &&SourceIdentityRules.unverifiedRss(latest,release,UpgradePaths.fileName(Path.of(file.getSource()))))
                             throw new IOException("RSS_FILE_IDENTITY_UNVERIFIED");
                     }
+                    var manual=UpgradeFileCoordinator.findActiveManualSubscription(latest.getSubjectId());
+                    if(manual.isPresent()) {
+                        latest.setYieldedSubscriptionId(manual.get().getId());
+                        repository.save("upgrade_targets",latest.getId(),latest.getLibraryId(),latest.getSubjectId()+":"+latest.getLibraryId(),latest.getState(),latest.getRevision(),latest);
+                        UpgradeFileCoordinator.pauseForManual(job,this);
+                        return;
+                    }
                     if(job.getTargetRevision()>0) {
                         var selections=new UpgradeCampaignService(repository,new QualityPolicyEngine());
-                        if(!config.getUpgrade().hasLibrary(latest.getLibraryId())||!selections.eligible(latest)||!Objects.equals(selections.effectivePolicy(latest).getId(),job.getPolicyId()))
+                        Campaign selected=selections.selectCampaign(latest);
+                        if(!config.getUpgrade().hasLibrary(latest.getLibraryId())||selected==null||!Objects.equals(selections.effectivePolicy(latest,selected).getId(),job.getPolicyId()))
                             throw new IOException("POLICY_OR_TARGET_CHANGED");
+                        if("ARCHIVE_ONCE".equals(selected.effectiveActionMode())) {
+                            List<Version> active=repository.all("upgrade_versions",latest.getId(),"ACTIVE",Version.class).stream()
+                                    .filter(version->version.isActive()&&"VIDEO".equals(version.getKind())&&version.getAttributes()!=null).toList();
+                            if(installs.stream().filter(file->"VIDEO".equals(file.getKind())).map(JobFile::getAttributes).anyMatch(attributes->
+                                    attributes.getEpisodes().stream().anyMatch(episode->UpgradeCoverageService.covered(active,attributes.getChapterType(),episode))))
+                                throw new IOException("ARCHIVE_ALREADY_COLLECTED");
+                        }
                     }
                     if(policy.getRevision()!=job.getPolicyRevision()||latest.isExcluded()||job.getTargetRevision()>0&&latest.getRevision()!=job.getTargetRevision()) throw new IOException("POLICY_OR_TARGET_CHANGED");
                     if(!Objects.equals(job.getBaselineFingerprint(),baseline(latest,installs))) {
@@ -271,7 +291,7 @@ public class UpgradeCommitService {
                     Files.delete(old);
                 }
                 file.setState("DELETED"); file.setError(null); saveFile(file);
-                if("DELETE_OLD".equals(file.getAction())) repository.get("upgrade_versions",file.getVersionId(),Version.class).ifPresent(v->{ v.setActive(false); repository.save("upgrade_versions",v.getId(),v.getTargetId(),null,"RETIRED",1,v); });
+                if("DELETE_OLD".equals(file.getAction())) repository.get("upgrade_versions",file.getVersionId(),Version.class).ifPresent(v->{ v.setActive(false); v.setState("RETIRED"); repository.save("upgrade_versions",v.getId(),v.getTargetId(),null,"RETIRED",1,v); });
             }
             job.setState(JobState.COMPLETED); job.setReasonCode("UPGRADE_COMPLETE"); job.setMessage("新版已安装，旧文件已按归属完成清理"); job.setRetryable(false); saveJob(job);
             repository.event(job.getId(),"UPGRADE_COMPLETE",job.getMessage());

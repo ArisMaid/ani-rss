@@ -47,7 +47,7 @@ class UpgradeCancellationTest {
     private void own() { new UpgradeOwnershipService().pending(job,release,temporary.toString()); new UpgradeOwnershipService().activate(job); }
     private UpgradeScheduler scheduler() {
         return new UpgradeScheduler(repository,null,null,null,null,null,null,downloads,
-                new UpgradeCommitService(repository,new LibraryPathMappingService(),space),space,null,null,null,null);
+                new UpgradeCommitService(repository,new LibraryPathMappingService(),space,mock(MediaInventoryService.class)),space,null,null,null,null);
     }
     @Test void cancelledOwnedTransferStopsWithoutDeletingFilesAndCanBeSubmittedAgain() {
         own(); repository.requestCancellation(job.getId()); scheduler().cancelTransfer(job);
@@ -107,7 +107,7 @@ class UpgradeCancellationTest {
     }
     @Test void correctionDtoRejectsIdentityAndEnumsButAllowsAnExplicitContentEdition() {
         var scheduler=mock(UpgradeScheduler.class);
-        var controller=new ani.rss.controller.v2.UpgradeController(repository,null,null,null,scheduler,null,null,null,null);
+        var controller=new ani.rss.controller.v2.UpgradeController(repository,null,null,null,scheduler,null,null,null,null,null,null);
         release.setId("candidate"); release.setTargetId("target"); release.setSubjectId("100"); release.setSource("fixture"); release.setSourceId("candidate");
         repository.save("upgrade_releases",release.getId(),release.getTargetId(),"target:"+release.getInfoHash(),"WAITING_EVIDENCE",1,release);
         var correction=new ani.rss.controller.v2.UpgradeController.CandidateCorrection("100",Set.of("01.0"),1,Set.of("A"),Set.of("CHS"),null,"HARD",1080,"NORMAL","DIRECTORS_CUT");

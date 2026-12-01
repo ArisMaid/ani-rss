@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class UpgradeBoundaryTest {
     @Test void serializedSettingsKeepMappingsAndBudgets() throws Exception {
         var settings=new UpgradeSettings(); settings.setLibraryIds(List.of("library")); settings.setEmbyMappings(List.of(new UpgradeSettings.PathMapping("/remote","/local")));
+        settings.setMediaSourceMode("EMBY"); settings.setAutoCleanStaging(false);
         var bytes=new ByteArrayOutputStream(); try(var out=new ObjectOutputStream(bytes)) {out.writeObject(settings);}
         try(var in=new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
             var restored=(UpgradeSettings)in.readObject(); assertEquals(settings,restored);

@@ -25,6 +25,8 @@ class UpgradeCampaignServiceTest {
         Campaign saved=service.saveCampaign(null,campaign);
         assertEquals("UNASSIGNED",saved.getLibraryId());
         assertTrue(saved.isEnabled());
+        assertEquals("DATE_RANGE",saved.effectiveScopeMode());
+        assertEquals("ARCHIVE_ONCE",saved.effectiveActionMode());
     }
     @TempDir Path directory;
     private String previousConfig;
@@ -79,10 +81,12 @@ class UpgradeCampaignServiceTest {
         first.setEnabled(false); save(first); assertEquals("task",service.effectivePolicy(target).getId());
         campaign("a","global",20,40); campaign("b","override",20,40); assertEquals("global",service.effectivePolicy(target).getId()); assertEquals("a",target.getCampaignId());
     }
-    @Test void datesRequireTheEntirePremiereRangeAndTheSelectedLibrary() {
+    @Test void dateRangeUsesPremiereDateTypeAndSelectedLibrary() {
         Campaign selected=campaign("selected","task",10,20); selected.setEndDate("2024-04-15"); save(selected);
-        target.setPremiereUpper("2024-04-30"); assertFalse(service.eligible(target)); assertEquals("global",service.effectivePolicy(target).getId()); assertNull(target.getCampaignId());
-        target.setPremiereUpper("2024-04-15"); assertTrue(service.eligible(target));
+        target.setPremiereUpper("2024-04-30"); assertTrue(service.eligible(target)); assertEquals("task",service.effectivePolicy(target).getId());
+        selected.setAllowedTypes(Set.of("TV")); save(selected);
+        target.setType("OVA"); assertFalse(service.eligible(target));
+        target.setType("TV"); assertTrue(service.eligible(target));
         target.setLibraryId("another-library"); assertFalse(service.eligible(target));
     }
     @Test void missingOrInvalidDefaultsAndExplicitRulesAreRejectedBeforeSaving() {
@@ -95,7 +99,7 @@ class UpgradeCampaignServiceTest {
     @Test void targetReadRecomputesCurrentSelectionWithoutWritingArchivesOrQueues() {
         Campaign active=campaign("active","task",10,20); target.setCampaignId("stale");
         repository.save("upgrade_targets",target.getId(),target.getLibraryId(),"100:lib",target.getState(),target.getRevision(),target);
-        var controller=new UpgradeController(repository,null,service,null,null,null,null,null,null);
+        var controller=new UpgradeController(repository,null,service,null,null,null,null,null,null,null,null);
         assertEquals("active",controller.targets(0,50).items().get(0).getCampaignId());
         active.setEnabled(false); save(active); assertNull(controller.targets(0,50).items().get(0).getCampaignId());
         assertEquals("stale",repository.get("upgrade_targets",target.getId(),Target.class).orElseThrow().getCampaignId()); assertTrue(repository.counts("upgrade_jobs").isEmpty());
@@ -122,7 +126,7 @@ class UpgradeCampaignServiceTest {
     @Test void deletingAnUnusedRuleHidesItButPreservesTheHistoricalDefinition() {
         service.deletePolicy("task",1); DatabaseManager.reopen();
         assertTrue(repository.get("upgrade_policies","task",QualityPolicyEngine.Policy.class).isEmpty());
-        var controller=new UpgradeController(repository,null,service,null,null,null,null,null,null);
+        var controller=new UpgradeController(repository,null,service,null,null,null,null,null,null,null,null);
         assertEquals(Set.of("global","override"),controller.policies().stream().map(QualityPolicyEngine.Policy::getId).collect(java.util.stream.Collectors.toSet()));
         var archived=repository.all("upgrade_policies",null,"DELETED",QualityPolicyEngine.Policy.class).get(0);
         assertEquals("task",archived.getId()); assertEquals(2,archived.getRevision()); assertEquals(List.of(QualityPolicyEngine.Dimension.GROUP),archived.getDimensions());

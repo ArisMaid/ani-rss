@@ -19,13 +19,16 @@ public class UpgradeController {
     private final UpgradeScheduler scheduler;
     private final UpgradeCommitService commits;
     private final EmbyLibraryIndexService emby;
+    private final LocalLibraryIndexService local;
+    private final MediaInventoryService inventory;
     private final AiAnalysisClient ai;
     private final MediaVerificationService media;
     private volatile long dependencyAt;
     private volatile Map<String,Boolean> dependencies=Map.of();
     public UpgradeController(UpgradeRepository repository,UpgradeModeService modes,UpgradeCampaignService campaigns,QualityPolicyEngine engine,
-                             UpgradeScheduler scheduler,UpgradeCommitService commits,EmbyLibraryIndexService emby,AiAnalysisClient ai,MediaVerificationService media) {
-        this.repository=repository; this.modes=modes; this.campaigns=campaigns; this.engine=engine; this.scheduler=scheduler; this.commits=commits; this.emby=emby; this.ai=ai; this.media=media;
+                             UpgradeScheduler scheduler,UpgradeCommitService commits,EmbyLibraryIndexService emby,AiAnalysisClient ai,MediaVerificationService media,
+                             LocalLibraryIndexService local,MediaInventoryService inventory) {
+        this.repository=repository; this.modes=modes; this.campaigns=campaigns; this.engine=engine; this.scheduler=scheduler; this.commits=commits; this.emby=emby; this.ai=ai; this.media=media; this.local=local; this.inventory=inventory;
     }
     @Auth @GetMapping("/status") public Map<String,Object> status() {
         var settings=ConfigUtil.snapshot().getUpgrade();
@@ -70,7 +73,7 @@ public class UpgradeController {
     @Auth @PostMapping("/policies/{id}/evaluate") public QualityPolicyEngine.Decision evaluate(@PathVariable String id,@RequestBody Preview preview) {
         return engine.evaluate(repository.get("upgrade_policies",id,QualityPolicyEngine.Policy.class).orElseThrow(),preview.candidate(),preview.current());
     }
-    @Auth @GetMapping("/campaigns") public List<Campaign> campaigns() { return repository.list("upgrade_campaigns",null,null,0,200,Campaign.class); }
+    @Auth @GetMapping("/campaigns") public List<Campaign> campaigns() { return repository.all("upgrade_campaigns",null,null,Campaign.class).stream().filter(c->!"DELETED".equals(c.getState())).limit(200).toList(); }
     @Auth @GetMapping("/mikan/seasons") public Object mikanSeasons() { return campaigns.mikanSeasons(); }
     @Auth @GetMapping("/mikan/exclusion-subject") public Map<String,String> exclusionSubject(@RequestParam String mikanId) {
         try { return Map.of("mikanId",mikanId,"subjectId",campaigns.exclusionSubject(mikanId)); }
@@ -85,8 +88,12 @@ public class UpgradeController {
         if(saved.isEnabled()&&(!previous.isEnabled()||UpgradeCampaignService.needsCatalogScan(previous,saved))) scheduler.enqueue("CATALOG",id);
         return saved;
     }
+    @Auth @DeleteMapping("/campaigns/{id}") @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteCampaign(@PathVariable String id,@RequestParam long expectedRevision) { campaigns.deleteCampaign(id,expectedRevision); }
+
     @Auth @PostMapping("/campaigns/{id}/scan") @ResponseStatus(HttpStatus.ACCEPTED) public Job scan(@PathVariable String id) {
         Campaign c=repository.get("upgrade_campaigns",id,Campaign.class).orElseThrow();
+        if(!c.isEnabled()||"DELETED".equals(c.getState())) throw new IllegalArgumentException("目录任务已停用");
         Cursor cursor=new Cursor(); cursor.setId("catalog:"+id); cursor.setScope(id); repository.save("upgrade_scan_cursors",cursor.getId(),id,null,"PENDING",1,cursor);
         if("MIKAN".equals(c.getCatalogSource())) { Cursor mikanCursor=new Cursor(); mikanCursor.setId("mikan-catalog:"+id); mikanCursor.setScope(id); repository.save("upgrade_scan_cursors",mikanCursor.getId(),id,null,"PENDING",1,mikanCursor); }
         return scheduler.enqueue("CATALOG",c.getId());
@@ -98,6 +105,9 @@ public class UpgradeController {
     @Auth @GetMapping("/targets") public Page<Target> targets(@RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="50") int limit) {
         Page<Target> result=page("upgrade_targets",null,null,offset,limit,Target.class); campaigns.refreshCampaignSelection(result.items()); return result;
     }
+    @Auth @PostMapping("/targets/{id}/takeover")
+    public UpgradeScheduler.TakeoverResult takeover(@PathVariable String id) { return scheduler.takeover(id); }
+
     @Auth @PostMapping("/targets/{id}/reanalyze") public Map<String,Object> reanalyze(@PathVariable String id) {
         Target target=repository.get("upgrade_targets",id,Target.class).orElseThrow();
         scheduler.reanalyzeTarget(target);
@@ -121,6 +131,7 @@ public class UpgradeController {
             target.setState("WAITING_PREMIERE_EVIDENCE");
         }
         if(request.policyId()!=null&&!request.policyId().isBlank()) repository.get("upgrade_policies",request.policyId(),QualityPolicyEngine.Policy.class).orElseThrow();
+        target.setReachedTopQuality(false); target.setTopQualityPolicyFingerprint(null); target.setNextScan(0);
         target.setPolicyOverride(request.policyId()); target.setExcluded(request.excluded()); target.setEmbySeriesId(request.embySeriesId());
         if(request.season()!=null&&(request.season()<0||request.season()>1000)) throw new IllegalArgumentException("季编号无效");
         target.setSeason(request.season());
@@ -155,7 +166,7 @@ public class UpgradeController {
     }
     private Map<String,Object> previewRow(Target target,Release release,QualityPolicyEngine.Policy policy,Version current,QualityPolicyEngine.Decision decision) {
         return Map.of("targetId",target.getId(),"subjectId",target.getSubjectId(),"title",target.getTitle(),"candidate",release,"currentVersion",current==null?Map.of():current,
-                "policyId",Objects.toString(policy.getId(),"default"),"policyRevision",policy.getRevision(),"decision",decision,"indexFresh",emby.fresh(target.getLibraryId()),"protectedVersion",current!=null&&current.isProtectedVersion());
+                "policyId",Objects.toString(policy.getId(),"default"),"policyRevision",policy.getRevision(),"decision",decision,"indexFresh",inventory.isFresh(target.getLibraryId()),"protectedVersion",current!=null&&current.isProtectedVersion());
     }
     public record CandidateCorrection(String subjectId,Set<String> episodes,Integer season,Set<String> groups,Set<String> languages,
             String subtitleLayout,String subtitlePackaging,Integer resolution,String chapterType,String contentEdition) {
@@ -205,9 +216,28 @@ public class UpgradeController {
         repository.requestCancellation(id); job.setState(JobState.CANCELLED); job.setMessage("已取消，保留已下载文件"); commits.saveJob(job); return job;
         }
     }
-    @Auth @PostMapping("/emby/test") public Map<String,Object> embyTest() { return emby.test(); }
-    public record SyncRequest(String libraryId) {}
-    @Auth @PostMapping("/emby/sync") @ResponseStatus(HttpStatus.ACCEPTED) public Job sync(@RequestBody SyncRequest request) { return scheduler.enqueue("EMBY",request.libraryId()); }
+    @Auth @GetMapping("/local/test") public Map<String,Object> localTest() { return local.testLocal(); }
+
+    @Auth @PostMapping("/emby/test")
+    public Map<String,Object> embyTest(@RequestBody(required=false) EmbyConnectionDraft draft) { return emby.test(draft); }
+
+    public record SyncRequest(String libraryId,String embyUrl,String embyApiKey,List<String> libraryIds,List<UpgradeSettings.PathMapping> embyMappings) {
+        public SyncRequest {
+            libraryIds=libraryIds==null?null:List.copyOf(libraryIds);
+            embyMappings=embyMappings==null?null:List.copyOf(embyMappings);
+        }
+        boolean hasDraft() { return embyUrl!=null||embyApiKey!=null||libraryIds!=null||embyMappings!=null; }
+        EmbyConnectionDraft draft() { return new EmbyConnectionDraft(embyUrl,embyApiKey,libraryIds,embyMappings); }
+        @Override public String toString() { return "SyncRequest[libraryId="+libraryId+"]"; }
+    }
+    @Auth @PostMapping("/emby/sync") @ResponseStatus(HttpStatus.ACCEPTED)
+    public Object sync(@RequestBody SyncRequest request) {
+        if(!request.hasDraft()) return scheduler.enqueue("EMBY",request.libraryId());
+        String library=request.libraryId();
+        if(library==null&&request.libraryIds()!=null&&request.libraryIds().size()==1) library=request.libraryIds().get(0);
+        if(library==null||library.isBlank()) throw new IllegalArgumentException("请选择要索引的媒体库");
+        return Map.of("libraryId",library,"complete",emby.syncWithDraft(library,request.draft()));
+    }
     @Auth @PostMapping("/ai/test") public Object aiTest(@RequestBody(required=false) AiConnectionDraft draft) {
         return probe(() -> ai.test(draft));
     }

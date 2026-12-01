@@ -134,7 +134,7 @@ public class ReleaseProvider {
                 if(matches.getWeeks()!=null) for(var week:matches.getWeeks()) if(week.getItems()!=null) for(var item:week.getItems().stream().limit(8).toList()) {
                     if(!SubjectEpisodeResolver.exactName(target,item.getTitle())) continue;
                     var match=java.util.regex.Pattern.compile("/Home/Bangumi/(\\d+)").matcher(Objects.toString(item.getUrl(),"")); if(!match.find()) continue; String mid=match.group(1);
-                    String url=UpgradeHttp.base(ani.rss.util.other.ConfigUtil.snapshot().getMikanHost())+"/Home/Bangumi/"+mid;
+                    String url=MikanQuarterCatalog.host()+"/Home/Bangumi/"+mid;
                     var binding=MikanQuarterCatalog.binding(UpgradeHttp.getText(url),url);
                     if(target.getSubjectId().equals(binding.subjectId())) verified.addAll(binding.feeds());
                 }

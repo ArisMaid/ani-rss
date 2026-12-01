@@ -135,6 +135,41 @@ public class QualityPolicyEngine {
         }
         return unknown?Condition.UNKNOWN:Condition.YES;
     }
+    boolean atTopQuality(Policy policy,Release version) {
+        if(conditions(policy,version,new ArrayList<>(),false)==Condition.NO) return false;
+        for(Dimension dimension:policy.getDimensions()) {
+            boolean ordered=switch(dimension) {
+                case SUBTITLES -> !policy.getSubtitles().isEmpty();
+                case GROUP -> !policy.getGroups().isEmpty();
+                case RESOLUTION -> !policy.getResolutions().isEmpty();
+                case SOURCE -> !policy.getSources().isEmpty();
+                case PACKAGING -> !policy.getPackaging().isEmpty();
+                case CODEC -> !policy.getCodecs().isEmpty();
+                case CORRECTION -> true;
+            };
+            if(ordered) return dimension!=Dimension.CORRECTION&&rank(policy,dimension,version).worst()==bestRank(policy,dimension);
+        }
+        return true;
+    }
+
+    private int bestRank(Policy policy,Dimension dimension) {
+        if(dimension==Dimension.RESOLUTION) {
+            var ordered=policy.getResolutions();
+            for(int i=0;i<ordered.size();i++) if(ordered.get(i)>=policy.getMinimumResolution()) return i;
+            return ordered.size();
+        }
+        if(dimension==Dimension.GROUP) {
+            var ordered=policy.getGroups();
+            Set<String> blocked=canonicalGroups(policy,policy.getBlockedGroups());
+            for(int i=0;i<ordered.size();i++) {
+                Set<String> groups=canonicalGroups(policy,List.of(ordered.get(i)));
+                if(Collections.disjoint(groups,blocked)) return i;
+            }
+            return ordered.size();
+        }
+        return 0;
+    }
+
     private Interval rank(Policy p,Dimension d,Release r) {
         return switch(d) {
             case RESOLUTION -> index(p.getResolutions(),r.getResolution());

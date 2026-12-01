@@ -37,7 +37,7 @@ class UpgradeCommitServiceTest {
         var settings=new UpgradeSettings(); settings.setTvRoot(library.toString()); settings.setMovieRoot(library.toString()); settings.setReserveBytes(0);
         settings.setEmbyMappings(List.of(new UpgradeSettings.PathMapping("/media",library.toString())));
         candidate.setUpgrade(settings).setUpgradeMode(UpgradeMode.AUTOMATIC); ConfigUtil.sync(candidate);
-        repository=new UpgradeRepository(); service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService());
+        repository=new UpgradeRepository(); service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService(),mock(MediaInventoryService.class));
         var policy=new QualityPolicyEngine.Policy(); policy.setId("policy"); repository.save("upgrade_policies","policy",null,null,"ACTIVE",1,policy);
         target=new Target(); target.setId("target"); target.setSubjectId("100"); target.setLibraryId("lib"); target.setOutputRoot(library.toString());
         repository.save("upgrade_targets",target.getId(),"lib","100:lib","MONITORING",1,target);
@@ -139,11 +139,11 @@ class UpgradeCommitServiceTest {
     @Test void insufficientSpaceKeepsOldAndSourceAndRecoveryCanRetryAfterSpaceReturns() throws Exception {
         service.prepare(job,target,incoming,List.of(old)); SpaceReservationService unavailable=mock(SpaceReservationService.class);
         doThrow(new java.io.IOException("INSUFFICIENT_DISK_SPACE")).when(unavailable).reserve(anyString(),any(Path.class),anyLong(),anyLong());
-        service=new UpgradeCommitService(repository,new LibraryPathMappingService(),unavailable);
+        service=new UpgradeCommitService(repository,new LibraryPathMappingService(),unavailable,mock(MediaInventoryService.class));
         assertEquals("INSUFFICIENT_DISK_SPACE",assertThrows(java.io.IOException.class,()->service.commit(job,target)).getMessage());
         assertEquals("existing old fixture",Files.readString(oldFile)); assertEquals("verified new fixture",Files.readString(source));
         assertFalse(Files.exists(Path.of(incoming.get(0).getDestination()))); assertNotEquals(JobState.COMPLETED,job.getState());
-        DatabaseManager.reopen(); service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService());
+        DatabaseManager.reopen(); service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService(),mock(MediaInventoryService.class));
         service.commit(repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow(),target);
         assertEquals(JobState.COMPLETED,repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow().getState());
         assertFalse(Files.exists(oldFile)); assertEquals("must remain untouched",Files.readString(untouched));
@@ -200,6 +200,7 @@ class UpgradeCommitServiceTest {
         }); server.start();
         try {
             ConfigUtil.CONFIG.getUpgrade().setEmbyUrl("http://127.0.0.1:"+server.getAddress().getPort()); ConfigUtil.CONFIG.getUpgrade().setEmbyApiKey("test-only");
+            ConfigUtil.CONFIG.getUpgrade().setLibraryIds(List.of("lib"));
             target.setSeason(1); target.setTitle("Official title"); target.setEmbySeriesId("series");
             if(outsideDefaultRoot) {
                 target.setOutputDirectory(oldFile.getParent().toString()); target.setOutputRoot(Files.createDirectory(temporary.resolve("default-root")).toString());
@@ -281,7 +282,7 @@ class UpgradeCommitServiceTest {
         }).when(interrupted).save(anyString(),anyString(),any(),any(),anyString(),anyLong(),any());
         doAnswer(invocation->{ invocation.callRealMethod(); if(boundary==JobState.INSTALLED&&"INSTALLED".equals(invocation.getArgument(1))) throw new SimulatedProcessExit(); return null; })
                 .when(interrupted).event(anyString(),anyString(),anyString());
-        service=new UpgradeCommitService(interrupted,new LibraryPathMappingService(),new SpaceReservationService());
+        service=new UpgradeCommitService(interrupted,new LibraryPathMappingService(),new SpaceReservationService(),mock(MediaInventoryService.class));
         if(boundary==JobState.READY_TO_COMMIT) assertThrows(SimulatedProcessExit.class,()->service.prepare(job,target,incoming,List.of(old)));
         else {
             service.prepare(job,target,incoming,List.of(old));
@@ -295,7 +296,7 @@ class UpgradeCommitServiceTest {
         assertEquals("must remain untouched",Files.readString(untouched));
         DatabaseManager.reopen(); assertEquals(boundary,repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow().getState());
         if(boundary==JobState.CLEANUP_PENDING) { old.setProtectedVersion(false); repository.save("upgrade_versions",old.getId(),target.getId(),null,"ACTIVE",1,old); }
-        service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService());
+        service=new UpgradeCommitService(repository,new LibraryPathMappingService(),new SpaceReservationService(),mock(MediaInventoryService.class));
         service.commit(repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow(),target);
         assertEquals(JobState.COMPLETED,repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow().getState());
         assertFalse(Files.exists(oldFile)); assertEquals(MediaVerificationService.sha256(source),MediaVerificationService.sha256(installed));

@@ -15,9 +15,13 @@ public class SubjectEpisodeResolver {
     public boolean enrichStep(Target target) {
         String id="chapters:"+target.getId();
         Cursor cursor=repository.get("upgrade_scan_cursors",id,Cursor.class).orElseGet(Cursor::new);
-        if(cursor.isComplete()&&target.getMetadataAt()>System.currentTimeMillis()-604800000L) return true;
+        if(cursor.isComplete()&&target.getMetadataAt()>System.currentTimeMillis()-604800000L) {
+            if(updateFinished(target)) saveTarget(target);
+            return true;
+        }
         if(cursor.isComplete()) { cursor.setOffset(0); cursor.setComplete(false); }
         if(cursor.getOffset()==0) {
+            target.getChapterTypes().clear(); target.getChapterIds().clear(); target.getChapterTitles().clear(); target.getChapterAirDates().clear();
             JsonObject detail=catalog.detail(target.getSubjectId());
             if(UpgradeHttp.integer(detail,"type",-1)!=2) throw new UpgradeHttp.SourceFailure("SUBJECT_NOT_ANIMATION",false);
             applyDetail(target,detail);
@@ -39,10 +43,30 @@ public class SubjectEpisodeResolver {
             String airDate=UpgradeHttp.string(chapter,"airdate"); if(airDate!=null&&airDate.matches("\\d{4}-\\d{2}-\\d{2}")) target.getChapterAirDates().put(kind+":"+number,airDate);
         }
         cursor.setId(id); cursor.setScope(target.getId()); cursor.setOffset(cursor.getOffset()+data.size()); cursor.setComplete(cursor.getOffset()>=total); cursor.setTotal(total);
-        if(cursor.isComplete()) { cursor.setLastSuccess(System.currentTimeMillis()); target.setMetadataAt(System.currentTimeMillis()); }
+        if(cursor.isComplete()) { cursor.setLastSuccess(System.currentTimeMillis()); target.setMetadataAt(System.currentTimeMillis()); updateFinished(target); }
         repository.save("upgrade_scan_cursors",id,target.getId(),null,cursor.isComplete()?"COMPLETE":"SCANNING",1,cursor);
-        repository.save("upgrade_targets",target.getId(),target.getLibraryId(),target.getSubjectId()+":"+target.getLibraryId(),target.getState(),target.getRevision(),target);
+        saveTarget(target);
         return cursor.isComplete();
+    }
+
+    private void saveTarget(Target target) {
+        repository.save("upgrade_targets",target.getId(),target.getLibraryId(),target.getSubjectId()+":"+target.getLibraryId(),target.getState(),target.getRevision(),target);
+    }
+
+    static boolean updateFinished(Target target) {
+        LocalDate today=LocalDate.now(ZoneId.of(ConfigUtil.snapshot().getUpgrade().getTimezone()));
+        boolean before=target.isFinished();
+        if(isMovie(target)) {
+            if(target.getPremiereDate()!=null) target.setFinished(target.getPremiereDate().compareTo(today.toString())<=0);
+        } else {
+            String cutoff=today.minusDays(7).toString();
+            var normal=target.getChapterTypes().keySet().stream().filter(key->key.startsWith("NORMAL:")).toList();
+            if(normal.stream().map(target.getChapterAirDates()::get).filter(Objects::nonNull).anyMatch(date->date.compareTo(cutoff)>0))
+                target.setFinished(false);
+            else if(!normal.isEmpty()&&normal.stream().allMatch(key->target.getChapterAirDates().getOrDefault(key,"9999").compareTo(cutoff)<0))
+                target.setFinished(true);
+        }
+        return before!=target.isFinished();
     }
     public static void applyDetail(Target target,JsonObject detail) {
         String date=UpgradeHttp.string(detail,"date");
@@ -61,7 +85,11 @@ public class SubjectEpisodeResolver {
             if("别名".equals(key)&&value.isJsonArray()) for(JsonElement alias:value.getAsJsonArray()) { String name=UpgradeHttp.string(alias.getAsJsonObject(),"v"); if(name!=null&&!target.getAliases().contains(name)&&target.getAliases().size()<100) target.getAliases().add(name); }
             if(Set.of("导演","脚本","原作","动画制作","音乐").contains(Objects.toString(key,""))&&value.isJsonPrimitive()) target.getCredits().put(key,value.getAsString());
         }
-        if(target.getMetadataAt()==0||target.getOutputRoot()==null||target.getOutputRoot().isBlank()) { var s=ConfigUtil.snapshot().getUpgrade(); target.setOutputRoot(isMovie(target)?s.getMovieRoot():s.getTvRoot()); }
+        if(target.getOutputDirectory()==null&&(target.getMetadataAt()==0||UpgradeSettings.blank(target.getOutputRoot()))) {
+            var settings=ConfigUtil.snapshot().getUpgrade();
+            target.setOutputRoot(UpgradeSettings.LOCAL_LIBRARY_ID.equals(target.getLibraryId())?LocalLibraryIndexService.outputRoot(target,settings)
+                    :isMovie(target)?settings.getMovieRoot():settings.getTvRoot());
+        }
     }
     public static boolean isMovie(Target target) { return Set.of("剧场版","Movie","电影").contains(Objects.toString(target.getType(),"")); }
     public static void normalizeChapters(Target target,Release release) {

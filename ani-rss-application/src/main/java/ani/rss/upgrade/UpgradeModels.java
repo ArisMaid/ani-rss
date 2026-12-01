@@ -23,6 +23,26 @@ public final class UpgradeModels {
         private String startDate;
         private String endDate;
         private String catalogSource;
+        private String scopeMode;
+        private String actionMode;
+        private boolean includeBangumiSupplement;
+        private Set<String> allowedTypes = new LinkedHashSet<>();
+        private Integer activeYear;
+        private String activeSeason;
+        private Set<String> excludedMikanIds = new LinkedHashSet<>();
+        private String state;
+
+        public String effectiveScopeMode() {
+            return UpgradeSettings.blank(scopeMode) ? ("MIKAN".equals(catalogSource) ? "QUARTER" : "DATE_RANGE") : scopeMode;
+        }
+
+        public String effectiveActionMode() {
+            return UpgradeSettings.blank(actionMode) ? "AUTO_UPGRADE" : actionMode;
+        }
+
+        public boolean allowsType(String type) {
+            return allowedTypes == null || allowedTypes.isEmpty() || type != null && allowedTypes.contains(type);
+        }
         private Integer mikanYear;
         private String mikanSeason;
         // Mikan ID -> verified Bangumi ID, scoped to this campaign.
@@ -45,6 +65,9 @@ public final class UpgradeModels {
         private List<String> aliases = new ArrayList<>();
         private String type;
         private boolean finished;
+        private boolean reachedTopQuality;
+        private String topQualityPolicyFingerprint;
+        private String yieldedSubscriptionId;
         private String premiereDate;
         private String premiereSource;
         private String premiereUpper;
@@ -141,6 +164,7 @@ public final class UpgradeModels {
         private String downloadHash;
         private String downloaderType;
         private boolean active = true;
+        private String state = "ACTIVE";
         private boolean protectedVersion;
         private boolean accessible;
         private long indexAt;

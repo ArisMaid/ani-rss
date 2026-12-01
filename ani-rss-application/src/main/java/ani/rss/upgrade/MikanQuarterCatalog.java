@@ -31,8 +31,13 @@ public class MikanQuarterCatalog {
             campaign.setMikanYear(null); campaign.setMikanSeason(null); return;
         }
         if(campaign.getMikanYear()==null||campaign.getMikanYear()<1900||campaign.getMikanYear()>2200) throw new IllegalArgumentException("请选择有效年份");
-        int month=switch(Objects.toString(campaign.getMikanSeason(),"")) { case "冬"->1; case "春"->4; case "夏"->7; case "秋"->10; default->throw new IllegalArgumentException("请选择冬、春、夏或秋季"); };
-        LocalDate start=LocalDate.of(campaign.getMikanYear(),month,1);
+        dates(campaign,quarterStart(campaign.getMikanYear(),campaign.getMikanSeason()));
+    }
+    private static LocalDate quarterStart(int year,String season) {
+        int month=switch(Objects.toString(season,"")) { case "冬"->1; case "春"->4; case "夏"->7; case "秋"->10; default->throw new IllegalArgumentException("请选择冬、春、夏或秋季"); };
+        return LocalDate.of(year,month,1);
+    }
+    static void dates(Campaign campaign,LocalDate start) {
         campaign.setStartDate(start.toString()); campaign.setEndDate(start.plusMonths(3).minusDays(1).toString());
     }
     public void validateSelection(Campaign campaign) {
@@ -42,6 +47,9 @@ public class MikanQuarterCatalog {
     }
     public List<MikanCatalogEntry> preview(int year,String season) {
         Campaign selection=new Campaign(); selection.setCatalogSource("MIKAN"); selection.setMikanYear(year); selection.setMikanSeason(season); validateSelection(selection);
+        return entries(year,season);
+    }
+    private List<MikanCatalogEntry> entries(int year,String season) {
         Mikan result=mikan.catalog(new Mikan.Season().setYear(year).setSeason(season));
         if(result.getWeeks()==null) throw new UpgradeHttp.SourceFailure("MIKAN_DIRECTORY_MISSING",true);
         Map<String,MikanCatalogEntry> entries=new LinkedHashMap<>();
@@ -55,8 +63,12 @@ public class MikanQuarterCatalog {
         }
         return new ArrayList<>(entries.values());
     }
+    static String host() {
+        String configured=ConfigUtil.snapshot().getMikanHost();
+        return UpgradeHttp.base(UpgradeSettings.blank(configured)?"https://mikanani.me":configured.strip());
+    }
     private static boolean sameSource(String url) {
-        URI source=URI.create(UpgradeHttp.base(ConfigUtil.snapshot().getMikanHost())), target=URI.create(UpgradeHttp.resourceUrl(url));
+        URI source=URI.create(host()), target=URI.create(UpgradeHttp.resourceUrl(url));
         return Objects.equals(source.getHost(),target.getHost())&&source.getPort()==target.getPort()&&Objects.equals(source.getScheme(),target.getScheme());
     }
     public record Binding(String subjectId,List<String> feeds) { public Binding { feeds=List.copyOf(feeds); } }
@@ -76,9 +88,12 @@ public class MikanQuarterCatalog {
                     .filter(param->param.regionMatches(true,0,"bangumiId=",0,10)).map(param->param.substring(10)).toList();
             if(ids.equals(List.of(mikanId.group(1)))) feeds.add(href);
         }
-        if(feeds.isEmpty()) throw new UpgradeHttp.SourceFailure("MIKAN_RSS_LINK_MISSING",false);
         var aggregate=feeds.stream().filter(feed->!Objects.toString(URI.create(feed).getQuery(),"").toLowerCase(Locale.ROOT).contains("subgroupid=")).toList();
         return new Binding(subject,aggregate.isEmpty()?new ArrayList<>(feeds):aggregate);
+    }
+    static boolean feedMatches(String feed,Set<String> mikanIds) {
+        return java.util.regex.Pattern.compile("(?i)[?&]bangumiId=([0-9]+)(?:[&#]|$)").matcher(feed).results()
+                .anyMatch(match->mikanIds.contains(match.group(1)));
     }
     private static String subjectId(org.jsoup.nodes.Document document) {
         Set<String> ids=new LinkedHashSet<>();
@@ -94,22 +109,26 @@ public class MikanQuarterCatalog {
     /** Resolve only the title the user is cancelling, using the configured Mikan origin. */
     public String exclusionSubject(String mikanId) {
         if(mikanId==null||!mikanId.matches("[0-9]{1,18}")) throw new IllegalArgumentException("Mikan 作品 ID 无效");
-        String url=UpgradeHttp.base(ConfigUtil.snapshot().getMikanHost())+"/Home/Bangumi/"+mikanId;
+        String url=host()+"/Home/Bangumi/"+mikanId;
         return subjectId(Jsoup.parse(UpgradeHttp.getText(url),url));
     }
     /** At most three detail requests per scheduler step, with durable snapshot and offset. */
     public boolean scanStep(Campaign campaign,SubjectCatalogProvider subjects) {
+        boolean current="CURRENT_SEASON".equals(campaign.effectiveScopeMode());
+        if(current&&!updateCurrentSeason(campaign)) return false;
         String id="mikan-catalog:"+campaign.getId();
         Cursor cursor=repository.get("upgrade_scan_cursors",id,Cursor.class).orElseGet(Cursor::new);
         if(cursor.isComplete()) return true;
         if(cursor.getMikanEntries()==null) {
-            cursor.setMikanEntries(preview(campaign.getMikanYear(),campaign.getMikanSeason())); cursor.setTotal(cursor.getMikanEntries().size());
+            cursor.setMikanEntries(current?entries(campaign.getActiveYear(),campaign.getActiveSeason()):preview(campaign.getMikanYear(),campaign.getMikanSeason()));
+            cursor.setTotal(cursor.getMikanEntries().size());
             cursor.setId(id); cursor.setScope(campaign.getId()); cursor.setScanStarted(System.currentTimeMillis()); save(cursor);
         }
         int stop=Math.min(cursor.getOffset()+3,cursor.getMikanEntries().size());
         for(int i=cursor.getOffset();i<stop;i++) {
             var entry=cursor.getMikanEntries().get(i);
-            if(campaign.getExcludedMikanSubjects()!=null&&campaign.getExcludedMikanSubjects().containsKey(entry.getMikanId())) {
+            if((campaign.getExcludedMikanIds()!=null&&campaign.getExcludedMikanIds().contains(entry.getMikanId()))
+                    ||(campaign.getExcludedMikanSubjects()!=null&&campaign.getExcludedMikanSubjects().containsKey(entry.getMikanId()))) {
                 cursor.setOffset(i+1); save(cursor); continue;
             }
             try {
@@ -117,7 +136,7 @@ public class MikanQuarterCatalog {
                 var subject=subjects.detail(binding.subjectId());
                 if(!binding.subjectId().equals(UpgradeHttp.string(subject,"id"))||UpgradeHttp.integer(subject,"type",0)!=2)
                     throw new UpgradeHttp.SourceFailure("MIKAN_SUBJECT_IDENTITY_CONFLICT",false);
-                Target target=subjects.accept(campaign,subject,"BANGUMI_DETAIL");
+                Target target=subjects.accept(campaign,subject,"BANGUMI_DETAIL",true,entry.getMikanId());
                 if(target!=null) {
                     if(entry.getTitle()!=null&&!entry.getTitle().isBlank()&&!target.getAliases().contains(entry.getTitle())) target.getAliases().add(entry.getTitle());
                     Set<String> feeds=new LinkedHashSet<>(target.getRssUrls()); feeds.addAll(binding.feeds()); target.getVerifiedRssUrls().addAll(binding.feeds()); target.setRssUrls(new ArrayList<>(feeds));
@@ -133,6 +152,24 @@ public class MikanQuarterCatalog {
         }
         if(cursor.getOffset()>=cursor.getTotal()) { cursor.setComplete(true); cursor.setLastSuccess(System.currentTimeMillis()); if(!cursor.isCoverageIncomplete()) cursor.setError(null); save(cursor); }
         return cursor.isComplete();
+    }
+    private boolean updateCurrentSeason(Campaign campaign) {
+        List<Mikan.Season> available=seasons();
+        Mikan.Season current=available.stream().filter(season->Boolean.TRUE.equals(season.getSelect())).findFirst().orElse(available.get(0));
+        if(Objects.equals(current.getYear(),campaign.getActiveYear())&&Objects.equals(current.getSeason(),campaign.getActiveSeason())) return true;
+        return ani.rss.persistence.DatabaseManager.transaction(connection -> {
+            Campaign latest=repository.get("upgrade_campaigns",campaign.getId(),Campaign.class).orElse(campaign);
+            if(!latest.isEnabled()||"DELETED".equals(latest.getState())||latest.getRevision()!=campaign.getRevision()) return false;
+            campaign.setActiveYear(current.getYear());
+            campaign.setActiveSeason(current.getSeason());
+            dates(campaign,quarterStart(current.getYear(),current.getSeason()));
+            repository.save("upgrade_campaigns",campaign.getId(),null,null,"ENABLED",campaign.getRevision(),campaign);
+            for(String prefix:List.of("mikan-catalog:","catalog:")) {
+                Cursor cursor=new Cursor(); cursor.setId(prefix+campaign.getId()); cursor.setScope(campaign.getId());
+                repository.save("upgrade_scan_cursors",cursor.getId(),campaign.getId(),null,"PENDING",1,cursor);
+            }
+            return true;
+        });
     }
     private void save(Cursor cursor) { repository.save("upgrade_scan_cursors",cursor.getId(),cursor.getScope(),null,cursor.isComplete()?(cursor.isCoverageIncomplete()?"INCOMPLETE":"COMPLETE"):"SCANNING",1,cursor); }
 }

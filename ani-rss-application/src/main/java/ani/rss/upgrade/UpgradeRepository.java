@@ -98,6 +98,71 @@ public class UpgradeRepository {
             }
         });
     }
+    public List<UpgradeModels.Target> dueTargets(long now,int limit) {
+        return DatabaseManager.withConnection(c->{
+            String sql="""
+                    SELECT payload FROM upgrade_targets
+                    WHERE COALESCE(json_extract(payload,'$.nextScan'),0)<=?
+                    ORDER BY COALESCE(json_extract(payload,'$.nextScan'),0),id LIMIT ?
+                    """;
+            try(var statement=c.prepareStatement(sql)) {
+                statement.setLong(1,now); statement.setInt(2,limit);
+                try(var rows=statement.executeQuery()) {
+                    List<UpgradeModels.Target> targets=new ArrayList<>();
+                    while(rows.next()) targets.add(GsonStatic.fromJson(rows.getString(1),UpgradeModels.Target.class));
+                    return targets;
+                }
+            }
+        });
+    }
+
+    public Optional<com.google.gson.JsonObject> includedBinding(String targetId,String campaignId) {
+        return DatabaseManager.withConnection(c->{
+            try(var statement=c.prepareStatement("SELECT payload FROM upgrade_target_campaigns WHERE id=? AND state='INCLUDED'")) {
+                statement.setString(1,targetId+":"+campaignId);
+                try(var row=statement.executeQuery()) {
+                    return row.next()?Optional.of(com.google.gson.JsonParser.parseString(row.getString(1)).getAsJsonObject()):Optional.empty();
+                }
+            }
+        });
+    }
+
+    void closeCampaignBindings(String id) {
+        DatabaseManager.withConnection(c->{
+            try(var statement=c.prepareStatement("UPDATE upgrade_target_campaigns SET state='OUT_OF_SCOPE' WHERE json_extract(payload,'$.campaignId')=? AND state='INCLUDED'")) {
+                statement.setString(1,id);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    void scheduleTarget(String targetId,long time) {
+        DatabaseManager.withConnection(c->{
+            try(var statement=c.prepareStatement("UPDATE upgrade_targets SET payload=json_set(payload,'$.nextScan',?) WHERE id=?")) {
+                statement.setLong(1,time); statement.setString(2,targetId);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    void wakeTargetsForLibrary(String libraryId) {
+        DatabaseManager.withConnection(c->{
+            try(var statement=c.prepareStatement("UPDATE upgrade_targets SET payload=json_set(payload,'$.nextScan',0,'$.reachedTopQuality',json('false')) WHERE parent_id=?")) {
+                statement.setString(1,libraryId);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    void wakeTargetsForPolicy(String id) {
+        DatabaseManager.withConnection(c->{
+            try(var statement=c.prepareStatement("UPDATE upgrade_targets SET payload=json_set(payload,'$.nextScan',0) WHERE substr(json_extract(payload,'$.topQualityPolicyFingerprint'),1,?)=?")) {
+                statement.setInt(1,id.length()+1); statement.setString(2,id+":");
+                return statement.executeUpdate();
+            }
+        });
+    }
+
     public List<UpgradeModels.Job> dueJobs(long now,boolean automatic) {
         return DatabaseManager.withConnection(c -> {
             String sql="""
@@ -195,13 +260,14 @@ public class UpgradeRepository {
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_releases r WHERE r.parent_id=t.id AND r.state<>'MERGED')),0) AS discoveredResources,"
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_jobs j WHERE j.parent_id=t.id AND j.state='COMPLETED' AND json_extract(j.payload,'$.kind')='UPGRADE')),0) AS installedAndCleaned,"
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_versions v WHERE v.parent_id=t.id AND v.state='ACTIVE' AND json_extract(v.payload,'$.origin')='AUTOMATIC_UPGRADE' AND json_extract(v.payload,'$.embyItemId') IS NOT NULL)),0) AS embyCollected,"
+                    +" (SELECT COUNT(*) FROM upgrade_versions v WHERE v.state='ACTIVE' AND COALESCE(json_extract(v.payload,'$.kind'),'VIDEO')='VIDEO' AND json_extract(v.payload,'$.origin') IN ('LOCAL_ADOPTED','AUTOMATIC_UPGRADE')) AS localCollected,"
                     +" COALESCE(SUM(t.state='NEEDS_REVIEW' OR EXISTS(SELECT 1 FROM upgrade_jobs j WHERE j.parent_id=t.id AND j.state='NEEDS_REVIEW')),0) AS needsReview,"
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_releases r WHERE r.parent_id=t.id AND r.state='UNAVAILABLE')),0) AS unavailableResources,"
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_jobs j WHERE j.parent_id=t.id AND j.state='RETRY_WAIT' AND COALESCE(json_extract(j.payload,'$.reasonCode'),'') NOT LIKE 'AI_%')),0) AS serviceFailures,"
                     +" COALESCE(SUM(EXISTS(SELECT 1 FROM upgrade_releases r WHERE r.parent_id=t.id AND r.state='WAITING_AI' AND json_extract(r.payload,'$.reason') LIKE '%AI_DAILY_BUDGET%')),0) AS aiBudgetBlocked"
                     +" FROM upgrade_targets t";
             try(var statement=c.createStatement();var rows=statement.executeQuery(sql)) {
-                Map<String,Long> result=new LinkedHashMap<>(); if(rows.next()) for(String name:List.of("totalTargets","discoveredResources","installedAndCleaned","embyCollected","needsReview","unavailableResources","serviceFailures","aiBudgetBlocked")) result.put(name,rows.getLong(name)); return result;
+                Map<String,Long> result=new LinkedHashMap<>(); if(rows.next()) for(String name:List.of("totalTargets","discoveredResources","installedAndCleaned","embyCollected","localCollected","needsReview","unavailableResources","serviceFailures","aiBudgetBlocked")) result.put(name,rows.getLong(name)); return result;
             }
         });
     }

@@ -9,7 +9,7 @@ import java.nio.file.*;
 import java.util.*;
 
 @Service
-public class EmbyLibraryIndexService {
+public class EmbyLibraryIndexService implements MediaInventoryService {
     private final UpgradeRepository repository;
     private final LibraryPathMappingService paths;
     private final ReleaseAnalysisService analysis;
@@ -22,9 +22,12 @@ public class EmbyLibraryIndexService {
         return UpgradeHttp.get(UpgradeHttp.base(s.getEmbyUrl())+path,Map.of("X-Emby-Token",s.getEmbyApiKey()));
     }
     public JsonObject detail(String id) { return get(ConfigUtil.snapshot().getUpgrade(),"/Items/"+UpgradeHttp.query(id)); }
-    public Map<String,Object> test() {
-        UpgradeSettings s=ConfigUtil.snapshot().getUpgrade();
-        JsonObject libraries=libraries();
+    public Map<String,Object> test() { return test(null); }
+
+    public Map<String,Object> test(EmbyConnectionDraft draft) {
+        UpgradeSettings saved=ConfigUtil.snapshot().getUpgrade();
+        UpgradeSettings s=draft==null?saved:draft.applyTo(saved);
+        JsonObject libraries=get(s,"/Items?IncludeItemTypes=CollectionFolder&Recursive=false");
         List<Map<String,Object>> samples=new ArrayList<>();
         for(String library:s.getLibraryIds()) {
             JsonObject sample=get(s,"/Items?ParentId="+UpgradeHttp.query(library)+"&Recursive=true&IncludeItemTypes=Episode,Movie&Fields=Path,MediaSources&Limit=1");
@@ -37,16 +40,26 @@ public class EmbyLibraryIndexService {
     }
     public JsonObject libraries() { return get(ConfigUtil.snapshot().getUpgrade(),"/Items?IncludeItemTypes=CollectionFolder&Recursive=false"); }
 
-    public boolean scanStep(String libraryId) {
-        UpgradeSettings s=ConfigUtil.snapshot().getUpgrade();
-        if(!s.getLibraryIds().contains(libraryId)) throw new IllegalArgumentException("媒体库未被选择");
+    @Override public boolean scanStep(String libraryId) {
+        return scanStep(ConfigUtil.snapshot().getUpgrade(),libraryId,libraryId);
+    }
+
+    public synchronized boolean syncWithDraft(String libraryId, EmbyConnectionDraft draft) {
+        UpgradeSettings settings=draft.applyTo(ConfigUtil.snapshot().getUpgrade());
+        // A draft can point at another server with the same item IDs.
+        String scope="draft:"+cn.hutool.crypto.SecureUtil.sha256(settings.getEmbyUrl())+":"+libraryId;
+        return scanStep(settings,libraryId,scope);
+    }
+
+    private boolean scanStep(UpgradeSettings s,String selectedLibrary,String libraryId) {
+        if(!s.getLibraryIds().contains(selectedLibrary)) throw new IllegalArgumentException("媒体库未被选择");
         String cursorId="emby:"+libraryId;
         Cursor cursor=repository.get("upgrade_scan_cursors",cursorId,Cursor.class).orElseGet(Cursor::new);
         if(cursor.isComplete()) { cursor.setOffset(0); cursor.setFull(cursor.getLastFull()<System.currentTimeMillis()-86400000L); cursor.setShard(UUID.randomUUID().toString()); cursor.setComplete(false); cursor.setScanStarted(System.currentTimeMillis()); }
         if(cursor.getShard()==null) cursor.setShard(UUID.randomUUID().toString());
         cursor.setId(cursorId); cursor.setScope(libraryId);
         if(cursor.getScanStarted()==0) cursor.setScanStarted(System.currentTimeMillis());
-        String url="/Items?ParentId="+UpgradeHttp.query(libraryId)+"&Recursive=true&IncludeItemTypes=Series,Season,Episode,Movie,Video&Fields=ProviderIds,Path,MediaSources,MediaStreams,ParentId,PremiereDate,OriginalTitle,DateLastMediaAdded,LockedFields&SortBy=SortName&SortOrder=Ascending&Limit=200&StartIndex="+cursor.getOffset();
+        String url="/Items?ParentId="+UpgradeHttp.query(selectedLibrary)+"&Recursive=true&IncludeItemTypes=Series,Season,Episode,Movie,Video&Fields=ProviderIds,Path,MediaSources,MediaStreams,ParentId,PremiereDate,OriginalTitle,DateLastMediaAdded,LockedFields&SortBy=SortName&SortOrder=Ascending&Limit=200&StartIndex="+cursor.getOffset();
         if(!cursor.isFull()&&cursor.getLastSuccess()>0) url+="&MinDateLastSaved="+UpgradeHttp.query(java.time.Instant.ofEpochMilli((cursor.getWatermark()>0?cursor.getWatermark():cursor.getLastSuccess())-600000).toString());
         int offset=cursor.getOffset();
         try {
@@ -131,12 +144,14 @@ public class EmbyLibraryIndexService {
             }
         });
     }
+    @Override public boolean isFresh(String libraryId) { return fresh(libraryId); }
+
     public boolean fresh(String libraryId) {
         return repository.get("upgrade_scan_cursors","emby:"+libraryId,Cursor.class)
                 .filter(c->c.getError()==null&&c.getLastSuccess()>System.currentTimeMillis()-86_400_000L).isPresent();
     }
 
-    public List<Version> adopt(Target target) throws java.io.IOException {
+    @Override public List<Version> adopt(Target target) throws java.io.IOException {
         UpgradeSettings s=ConfigUtil.snapshot().getUpgrade();
         Cursor cursor=repository.get("upgrade_scan_cursors","emby:"+target.getLibraryId(),Cursor.class).orElse(null);
         if(cursor==null||cursor.getCompletedBatch()==null) return List.of();
@@ -223,7 +238,10 @@ public class EmbyLibraryIndexService {
                     }
                     for(JsonElement stream:UpgradeHttp.array(source,"MediaStreams")) {
                         JsonObject st=stream.getAsJsonObject();
-                        if("Video".equals(UpgradeHttp.string(st,"Type"))) attributes.setResolution(UpgradeHttp.integer(st,"Height",0));
+                        if("Video".equals(UpgradeHttp.string(st,"Type"))) {
+                            int width=UpgradeHttp.integer(st,"Width",0), height=UpgradeHttp.integer(st,"Height",0);
+                            attributes.setResolution(MediaVerificationService.resolutionTier(width,height));
+                        }
                         if("Subtitle".equals(UpgradeHttp.string(st,"Type"))) mergeSubtitle(attributes,st);
                     }
                     String container=UpgradeHttp.string(source,"Container"); if(container!=null) attributes.setContainer(container.toLowerCase(Locale.ROOT)); v.setAttributes(attributes);
@@ -248,10 +266,12 @@ public class EmbyLibraryIndexService {
                         if(installed!=null) {
                             installed.setEmbyItemId(id); installed.setMediaSourceId(v.getMediaSourceId()); installed.setRemotePath(remote);
                             installed.setIndexAt(v.getIndexAt()); installed.setIndexBatch(v.getIndexBatch());
+                            if(installed.getAttributes()!=null&&installed.getAttributes().getSeason()==null&&target.getSeason()!=null)
+                                installed.getAttributes().setSeason(target.getSeason());
                             repository.save("upgrade_versions",installed.getId(),target.getId(),null,installed.isActive()?"ACTIVE":"RETIRED",1,installed); result.add(installed); continue;
                         }
                     }
-                    if(existing!=null) { v.setProtectedVersion(existing.isProtectedVersion()); v.setActive(existing.isActive()); }
+                    if(existing!=null) { v.setProtectedVersion(existing.isProtectedVersion()); v.setActive(existing.isActive()); v.setState(existing.isActive()?"ACTIVE":"RETIRED"); }
                     if(ai!=null) { try { attributes.setId(v.getId()); ai.analyze(List.of(attributes)); } catch(RuntimeException ignored) { } }
                     repository.save("upgrade_versions",v.getId(),target.getId(),null,v.isActive()?"ACTIVE":"RETIRED",1,v); result.add(v);
                     for(JsonElement stream:UpgradeHttp.array(source,"MediaStreams")) {
@@ -276,7 +296,7 @@ public class EmbyLibraryIndexService {
             boolean missing=indexed==null||indexed.has("MediaSources")&&UpgradeHttp.array(indexed,"MediaSources").asList().stream()
                     .map(JsonElement::getAsJsonObject).noneMatch(source->Objects.equals(old.getMediaSourceId(),UpgradeHttp.string(source,"Id"))||Objects.equals(old.getRemotePath(),UpgradeHttp.string(source,"Path")));
             if("EMBY_ADOPTED".equals(old.getOrigin())&&old.getPath()!=null&&!observedPaths.contains(old.getPath())&&missing&&old.getIndexAt()<cursor.getLastFull()) {
-                old.setActive(false); repository.save("upgrade_versions",old.getId(),target.getId(),null,"RETIRED",1,old);
+                old.setActive(false); old.setState("RETIRED"); repository.save("upgrade_versions",old.getId(),target.getId(),null,"RETIRED",1,old);
             }
         }
         if(target.getOutputDirectory()==null) {
@@ -294,7 +314,7 @@ public class EmbyLibraryIndexService {
     private static boolean samePremiere(Target target,String premiere) {
         return target.getPremiereDate()!=null&&target.getPremiereDate().equals(target.getPremiereUpper())&&premiere!=null&&premiere.startsWith(target.getPremiereDate());
     }
-    public void validateAdopted(Version version) throws java.io.IOException {
+    @Override public void validateAdopted(Version version) throws java.io.IOException {
         if(!"EMBY_ADOPTED".equals(version.getOrigin())) return;
         JsonObject item=detail(version.getEmbyItemId());
         String subject=item.has("ProviderIds")?bangumiId(item.getAsJsonObject("ProviderIds")):null;
@@ -333,14 +353,18 @@ public class EmbyLibraryIndexService {
         UpgradeHttp.post(UpgradeHttp.base(s.getEmbyUrl())+"/Items/"+UpgradeHttp.query(itemId)+"/Refresh?Recursive=false&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",Map.of("X-Emby-Token",s.getEmbyApiKey()),null);
     }
     public String remotePath(Path local) throws java.io.IOException {
+        return mappedRemotePath(local,ConfigUtil.snapshot().getUpgrade()).orElseThrow(()->new java.io.IOException("EMBY_OUTPUT_PATH_NOT_MAPPED"));
+    }
+
+    public Optional<String> mappedRemotePath(Path local,UpgradeSettings settings) {
         Path normalized=local.toAbsolutePath().normalize(); UpgradeSettings.PathMapping best=null; int length=-1;
-        for(var mapping:ConfigUtil.snapshot().getUpgrade().getEmbyMappings()) {
+        for(var mapping:settings.getEmbyMappings()) {
             Path root=Path.of(mapping.localRoot()).toAbsolutePath().normalize();
             if(normalized.startsWith(root)&&root.getNameCount()>length) { best=mapping; length=root.getNameCount(); }
         }
-        if(best==null) throw new java.io.IOException("EMBY_OUTPUT_PATH_NOT_MAPPED");
+        if(best==null) return Optional.empty();
         String suffix=Path.of(best.localRoot()).toAbsolutePath().normalize().relativize(normalized).toString().replace('\\','/');
-        return LibraryPathMappingService.normalizeRemote(best.remoteRoot())+(suffix.isEmpty()?"":"/"+suffix);
+        return Optional.of(LibraryPathMappingService.normalizeRemote(best.remoteRoot())+(suffix.isEmpty()?"":"/"+suffix));
     }
     public void reportChanges(List<Map<String,String>> updates) {
         if(updates.isEmpty()) return;

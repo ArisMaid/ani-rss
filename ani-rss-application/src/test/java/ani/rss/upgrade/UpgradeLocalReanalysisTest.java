@@ -26,7 +26,7 @@ class UpgradeLocalReanalysisTest {
             List<Target> targets=repository.all("upgrade_targets",null,null,Target.class);
             assertTrue(targets.stream().allMatch(t->UpgradeCampaignService.monitorOnly(t.getLibraryId())));
             assertTrue(repository.all("upgrade_jobs",null,null,Job.class).stream().noneMatch(j->"UPGRADE".equals(j.getKind())));
-            var paths=new LibraryPathMappingService(); var space=new SpaceReservationService(); var commits=new UpgradeCommitService(repository,paths,space);
+            var paths=new LibraryPathMappingService(); var space=new SpaceReservationService(); var commits=new UpgradeCommitService(repository,paths,space,new LocalLibraryIndexService(repository,paths,new ReleaseAnalysisService()));
             var scheduler=new UpgradeScheduler(repository,new UpgradeCampaignService(repository,new QualityPolicyEngine()),null,null,provider,null,new QualityPolicyEngine(),null,commits,space,null,null,null,null);
             int completed=0;
             boolean fetchRss=!"false".equals(System.getProperty("upgrade.local.fetchRss"));

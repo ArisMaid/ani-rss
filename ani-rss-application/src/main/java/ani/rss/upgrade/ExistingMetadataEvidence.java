@@ -14,7 +14,20 @@ public final class ExistingMetadataEvidence {
 
     public static Context read(Path video,Path root,boolean independentSubject) throws IOException {
         String base=UpgradePaths.fileName(video).replaceFirst("\\.[^.]+$","");
-        List<Path> candidates=List.of(video.resolveSibling(base+".nfo"),UpgradePaths.parent(video).resolve("season.nfo"),UpgradePaths.parent(video).resolve("tvshow.nfo"));
+        Path parent=UpgradePaths.parent(video);
+        List<Path> candidates=new ArrayList<>(List.of(video.resolveSibling(base+".nfo"),parent.resolve("season.nfo"),parent.resolve("tvshow.nfo")));
+        Path show=parent.getParent();
+        if(show!=null&&UpgradePaths.fileName(parent).matches("(?i)Season[ ._-]*\\d+")
+                &&show.toAbsolutePath().normalize().startsWith(root.toAbsolutePath().normalize()))
+            candidates.add(show.resolve("tvshow.nfo"));
+        return read(candidates,root,independentSubject);
+    }
+
+    static Context readShow(Path directory,Path root) throws IOException {
+        return read(List.of(directory.resolve("tvshow.nfo")),root,true);
+    }
+
+    private static Context read(List<Path> candidates,Path root,boolean independentSubject) throws IOException {
         String bangumi=null; StringBuilder evidence=new StringBuilder(); Set<String> groups=new TreeSet<>();
         for(int index=0;index<candidates.size();index++) {
             Path nfo=candidates.get(index); if(!Files.exists(nfo,LinkOption.NOFOLLOW_LINKS)) continue;

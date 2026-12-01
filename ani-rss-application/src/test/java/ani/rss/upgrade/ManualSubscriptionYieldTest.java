@@ -91,7 +91,7 @@ class ManualSubscriptionYieldTest {
         assertEquals(JobState.QUEUED,resumed.getState());
         scheduler.process(resumed);
         assertEquals(JobState.DOWNLOADING,resumed.getState());
-        verify(downloads).submit(eq(resumed),any(Release.class));
+        verify(downloads).submit(eq(resumed),any(Target.class),any(Release.class));
     }
 
     @Test void takeoverPersistsAllMatchingDisablementsAndQueuesThePausedWork() throws Exception {

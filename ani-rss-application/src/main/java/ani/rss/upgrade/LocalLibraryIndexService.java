@@ -213,7 +213,7 @@ public class LocalLibraryIndexService implements MediaInventoryService {
         version.setPath(file.toString());
         version.setKind(kind);
         version.setAttributes(attributes);
-        if (!version.isAccessible()) version.setActive(true);
+        if (!version.isAccessible()&&!UpgradeCommitService.retainedVersion(version)) version.setActive(true);
         version.setAccessible(true);
         version.setSize(stat.size());
         version.setModifiedAt(stat.lastModifiedTime().toMillis());
@@ -228,7 +228,7 @@ public class LocalLibraryIndexService implements MediaInventoryService {
     }
 
     private void save(Version version) {
-        version.setState(version.isActive()?"ACTIVE":"RETIRED");
+        if(!UpgradeCommitService.retainedVersion(version)) version.setState(version.isActive()?"ACTIVE":"RETIRED");
         repository.save("upgrade_versions",version.getId(),version.getTargetId(),null,version.getState(),1,version);
     }
 

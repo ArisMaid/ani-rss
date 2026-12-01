@@ -40,6 +40,14 @@ public class UpgradeOwnershipService {
             }
         });
     }
+    String stoppedSaveRoot(Job job) {
+        return DatabaseManager.withConnection(c->{
+            try(var s=c.prepareStatement("SELECT save_root FROM download_ownership WHERE ownership_id=? AND owner_id=? AND owner_kind='UPGRADE_TARGET' AND downloader_type=? AND state='STOPPED'")) {
+                s.setString(1,"upgrade:"+job.getId()); s.setString(2,job.getTargetId()); s.setString(3,job.getDownloaderType());
+                try(var r=s.executeQuery()) { return r.next()?r.getString(1):null; }
+            }
+        });
+    }
     static boolean sameSaveRoot(ani.rss.entity.torrent.TorrentsInfo task,String expected) {
         return expected!=null&&!expected.isBlank()&&task.getSavePath()!=null&&!task.getSavePath().isBlank()
                 &&LibraryPathMappingService.normalizeRemote(task.getSavePath()).equals(LibraryPathMappingService.normalizeRemote(expected));

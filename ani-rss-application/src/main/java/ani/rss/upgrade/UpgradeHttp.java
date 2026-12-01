@@ -43,6 +43,13 @@ public final class UpgradeHttp {
     }
     public static String getText(String url) { return executeText(HttpReq.get(url).timeout(10000),Map.of(),null); }
     private static String executeText(HttpRequest request,Map<String,String> headers,Object body) {
+        return new String(executeBytes(request,headers,body,16*1024*1024),StandardCharsets.UTF_8);
+    }
+    static byte[] getTorrent(String url) {
+        String validated=resourceUrl(url);
+        return executeBytes(HttpReq.get(validated).timeout(10000),Map.of(),null,4*1024*1024);
+    }
+    private static byte[] executeBytes(HttpRequest request,Map<String,String> headers,Object body,int maximum) {
         String host=URI.create(request.getUrl()).getHost();
         Semaphore source=SOURCES.computeIfAbsent(host,k->new Semaphore(2,true));
         boolean global=false,local=false;
@@ -60,9 +67,9 @@ public final class UpgradeHttp {
         try(var response=request.executeAsync()) {
             if(response.getStatus()<200||response.getStatus()>=300)
                 throw new SourceFailure("UPSTREAM_HTTP_"+response.getStatus(),response.getStatus()==429||response.getStatus()>=500,retryAfter(response.header("Retry-After")));
-            byte[] bytes=response.bodyStream().readNBytes(16*1024*1024+1);
-            if(bytes.length>16*1024*1024) throw new SourceFailure("UPSTREAM_RESPONSE_TOO_LARGE",false);
-            return new String(bytes,StandardCharsets.UTF_8);
+            byte[] bytes=response.bodyStream().readNBytes(maximum+1);
+            if(bytes.length>maximum) throw new SourceFailure("UPSTREAM_RESPONSE_TOO_LARGE",false);
+            return bytes;
         } catch(SourceFailure e) { throw e; }
         catch(RuntimeException|IOException e) { throw new SourceFailure("UPSTREAM_UNAVAILABLE",true); }
         } catch(InterruptedException e) { Thread.currentThread().interrupt(); throw new SourceFailure("HTTP_INTERRUPTED",true); }

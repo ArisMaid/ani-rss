@@ -124,7 +124,7 @@ public class UpgradeController {
         Target target=repository.get("upgrade_targets",id,Target.class).orElseThrow();
         if(request.libraryId()!=null&&!request.libraryId().equals(target.getLibraryId())) {
             if(!"UNASSIGNED".equals(target.getLibraryId())) throw new IllegalArgumentException("已关联的目标不能直接转库；请在对应媒体库建立独立目标");
-            if(!ConfigUtil.snapshot().getUpgrade().getLibraryIds().contains(request.libraryId())) throw new IllegalArgumentException("请选择已配置媒体库");
+            if(!ConfigUtil.snapshot().getUpgrade().hasLibrary(request.libraryId())) throw new IllegalArgumentException("请选择已配置媒体库");
             Target duplicate=repository.identity("upgrade_targets",target.getSubjectId()+":"+request.libraryId(),Target.class).orElse(null);
             if(duplicate!=null&&!duplicate.getId().equals(id)) throw new ani.rss.exception.ApiProblemException(HttpStatus.CONFLICT,"UPGRADE_TARGET_LIBRARY_CONFLICT","该作品已有对应媒体库档案，请使用已有目标",null,Map.of("targetId",duplicate.getId()));
             target.setLibraryId(request.libraryId()); target.setOutputRoot(SubjectEpisodeResolver.isMovie(target)?ConfigUtil.snapshot().getUpgrade().getMovieRoot():ConfigUtil.snapshot().getUpgrade().getTvRoot());
@@ -207,6 +207,11 @@ public class UpgradeController {
         if(!Set.of(JobState.INSTALLING,JobState.INSTALLED,JobState.CLEANING_OLD,JobState.CLEANUP_PENDING).contains(job.getState())) job.setState(job.getRemoteTaskId()==null?JobState.QUEUED:JobState.DOWNLOADING);
         repository.resetCancellation(id);
         job.setRetryAt(0); commits.saveJob(job); return job;
+    }
+    public record ResolveCleanupRequest(String action) {}
+    @Auth @PostMapping("/jobs/{id}/resolve-cleanup")
+    public Job resolveCleanup(@PathVariable String id,@RequestBody ResolveCleanupRequest request) throws java.io.IOException {
+        return commits.resolveCleanup(id,request.action());
     }
     @Auth @PostMapping("/jobs/{id}/cancel") public Job cancel(@PathVariable String id) {
         try(var lease=UpgradeFileCoordinator.lease()) {

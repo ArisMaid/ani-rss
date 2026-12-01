@@ -56,19 +56,25 @@ public class UpgradeScheduler {
     public synchronized void recover() {
         space.releaseAll(); nextRetention=0;
         // Opening the repository completes schema migrations before any file work.
-        for(Job job:repository.all("upgrade_jobs",null,null,Job.class)) {
-            job.setLeaseUntil(0);
-            if(job.getReservedBytes()>0&&job.getStagingPath()!=null&&job.getState()!=JobState.COMPLETED&&(job.getState()!=JobState.CANCELLED||"CANCEL_STOP_PENDING".equals(job.getReasonCode()))) {
-                try { space.reserve("download:"+job.getId(),Path.of(ConfigUtil.snapshot().getUpgrade().getStagingRoot()),job.getReservedBytes(),ConfigUtil.snapshot().getUpgrade().getReserveBytes()); }
-                catch(Exception e) { repository.event(job.getId(),"SPACE_RESERVATION_RECOVERY", "空间预约恢复等待检查"); }
-            }
-            if(job.getState().commitStarted()) {
-                try {
-                    Target target=target(job);
-                    commits.commit(job,target);
-                    if("UPGRADE".equals(job.getKind())&&job.getState()==JobState.COMPLETED) afterCommit(target,job);
-                } catch(Exception e) { fail(job,e); }
-            }
+        for(Job snapshot:repository.all("upgrade_jobs",null,null,Job.class)) {
+            var targetLock=UpgradeCommitService.targetLock(snapshot.getTargetId());
+            targetLock.lock();
+            try {
+                Job job=repository.get("upgrade_jobs",snapshot.getId(),Job.class).orElse(null);
+                if(job==null) continue;
+                job.setLeaseUntil(0);
+                if(job.getReservedBytes()>0&&job.getStagingPath()!=null&&job.getState()!=JobState.COMPLETED&&(job.getState()!=JobState.CANCELLED||"CANCEL_STOP_PENDING".equals(job.getReasonCode()))) {
+                    try { space.reserve("download:"+job.getId(),Path.of(ConfigUtil.snapshot().getUpgrade().getStagingRoot()),job.getReservedBytes(),ConfigUtil.snapshot().getUpgrade().getReserveBytes()); }
+                    catch(Exception e) { repository.event(job.getId(),"SPACE_RESERVATION_RECOVERY", "空间预约恢复等待检查"); }
+                }
+                if(job.getState().commitStarted()) {
+                    try {
+                        Target target=target(job);
+                        commits.commit(job,target);
+                        if("UPGRADE".equals(job.getKind())&&job.getState()==JobState.COMPLETED) afterCommit(target,job);
+                    } catch(Exception e) { fail(job,e); }
+                }
+            } finally { targetLock.unlock(); }
         }
         databaseGeneration=coordinator.databaseGeneration();
         ready=true;
@@ -98,19 +104,26 @@ public class UpgradeScheduler {
             if(System.currentTimeMillis()>=nextRetention) { repository.pruneExpiredEvents(System.currentTimeMillis()); nextRetention=System.currentTimeMillis()+86400000L; }
             var config=ConfigUtil.snapshot();
             boolean automatic=config.getUpgradeMode()==UpgradeMode.AUTOMATIC;
-            for(Job job:repository.dueJobs(System.currentTimeMillis(),automatic)) {
+            for(Job due:repository.dueJobs(System.currentTimeMillis(),automatic)) {
                 if(Thread.currentThread().isInterrupted()) break;
-                if(job.isCancelRequested()&&!job.getState().commitStarted()) {
-                    cancelTransfer(job);
-                    continue;
-                }
-                if("UPGRADE".equals(job.getKind())&&!automatic&&!job.getState().commitStarted()) {
-                    if(job.getState()!=JobState.PAUSED) { job.setState(JobState.PAUSED); job.setReasonCode("AUTOMATIC_MODE_DISABLED"); job.setMessage("自动模式已关闭，保留下载和候选"); commits.saveJob(job); }
-                    continue;
-                }
-                job.setLeaseUntil(System.currentTimeMillis()+300000); commits.saveJob(job);
-                try { if(job.getState()==JobState.CANCELLED) cancelTransfer(job); else process(job); } catch(Exception e) { fail(job,e); }
-                finally { job.setLeaseUntil(0); commits.saveJob(job); }
+                var targetLock=UpgradeCommitService.targetLock(due.getTargetId());
+                targetLock.lock();
+                try {
+                    Job job=repository.get("upgrade_jobs",due.getId(),Job.class).orElse(null);
+                    if(job==null||job.getState()==JobState.COMPLETED||job.getRetryAt()>System.currentTimeMillis()) continue;
+                    job.setCancelRequested(repository.cancelRequested(job.getId()));
+                    if(job.isCancelRequested()&&!job.getState().commitStarted()) {
+                        cancelTransfer(job);
+                        continue;
+                    }
+                    if("UPGRADE".equals(job.getKind())&&!automatic&&!job.getState().commitStarted()) {
+                        if(job.getState()!=JobState.PAUSED) { job.setState(JobState.PAUSED); job.setReasonCode("AUTOMATIC_MODE_DISABLED"); job.setMessage("自动模式已关闭，保留下载和候选"); commits.saveJob(job); }
+                        continue;
+                    }
+                    job.setLeaseUntil(System.currentTimeMillis()+300000); commits.saveJob(job);
+                    try { if(job.getState()==JobState.CANCELLED) cancelTransfer(job); else process(job); } catch(Exception e) { fail(job,e); }
+                    finally { job.setLeaseUntil(0); commits.saveJob(job); }
+                } finally { targetLock.unlock(); }
             }
             if(!automatic) return;
             Set<String> libraries=new LinkedHashSet<>(config.getUpgrade().getLibraryIds());
@@ -201,6 +214,10 @@ public class UpgradeScheduler {
             if(complete) complete(job,"候选检索与决策完成"); return;
         }
         if(!"UPGRADE".equals(job.getKind())||job.getState()==JobState.COMPLETED) return;
+        if("STAGING_CLEANUP_PENDING".equals(job.getReasonCode())) {
+            finishNotBetter(job);
+            return;
+        }
         if(job.getState().commitStarted()) {
             commits.commit(job,t);
             if(job.getState()==JobState.COMPLETED) afterCommit(t,job);
@@ -231,7 +248,7 @@ public class UpgradeScheduler {
             long active=repository.jobCount("DOWNLOADING");
             if(active>=ConfigUtil.snapshot().getUpgrade().getDownloadConcurrency()) return;
             job.setGeneration(ConfigUtil.snapshot().getUpgradeModeRevision()); job.setPolicyId(p.getId()); job.setPolicyRevision(p.getRevision()); job.setTargetRevision(t.getRevision());
-            downloads.submit(job,r); job.setLastProgressAt(System.currentTimeMillis()); job.setState(JobState.DOWNLOADING); job.setReasonCode("DOWNLOAD_SUBMITTED"); job.setMessage("候选已进入独立暂存下载"); commits.saveJob(job); return;
+            downloads.submit(job,t,r); job.setLastProgressAt(System.currentTimeMillis()); job.setState(JobState.DOWNLOADING); job.setReasonCode("DOWNLOAD_SUBMITTED"); job.setMessage("候选已进入独立暂存下载"); commits.saveJob(job); return;
         }
         if(job.getState()==JobState.READY_TO_COMMIT&&(job.getGeneration()!=ConfigUtil.snapshot().getUpgradeModeRevision()||job.getPolicyRevision()!=p.getRevision()||!Objects.equals(job.getPolicyId(),p.getId())||job.getTargetRevision()!=t.getRevision())) job.setState(JobState.VERIFYING);
         if(Set.of(JobState.QUEUED,JobState.DOWNLOADING,JobState.RETRY_WAIT,JobState.PAUSED,JobState.VERIFYING).contains(job.getState())&&job.getRemoteTaskId()!=null) {
@@ -275,7 +292,7 @@ public class UpgradeScheduler {
             List<JobFile> subtitleFiles=verified.stream().filter(f->"SUBTITLE".equals(f.getKind()))
                     .filter(f->selected.stream().anyMatch(v->f.getDestination().startsWith(v.getDestination().replaceFirst("\\.[^.]+$","")+"."))).toList();
             selected.addAll(subtitleFiles);
-            if(selected.isEmpty()) { job.setState(JobState.NOT_BETTER); job.setReasonCode("NOT_BETTER_AFTER_VERIFICATION"); job.setMessage("实际媒体字段未证明优于当前版本，保留下载，继续选择其他候选；条件改变后重新验证"); job.setRetryable(true); commits.saveJob(job); return; }
+            if(selected.isEmpty()) { finishNotBetter(job); return; }
             job.setGeneration(ConfigUtil.snapshot().getUpgradeModeRevision()); job.setPolicyRevision(p.getRevision()); job.setPolicyId(p.getId()); job.setTargetRevision(t.getRevision());
             commits.prepare(job,t,selected,old.stream().filter(v->replaced.contains(v.getId())).toList());
             space.release("download:"+job.getId());
@@ -339,7 +356,7 @@ public class UpgradeScheduler {
                 }
                 if(decision==null) decision=engine.discover(p,r,null,episode);
                 if(decision.verdict()==QualityPolicyEngine.Verdict.UPGRADE) {
-                    String chapterKey=r.getSubjectId()+":"+r.getSeason()+":"+r.getChapterType()+":"+r.getContentEdition()+":"+episode;
+                    String chapterKey=r.getSubjectId()+":"+comparisonSeason(r)+":"+r.getChapterType()+":"+r.getContentEdition()+":"+episode;
                     Release other=best.get(chapterKey);
                     if(other==null||engine.discover(p,r,other,episode).verdict()==QualityPolicyEngine.Verdict.UPGRADE) best.put(chapterKey,r);
                 }
@@ -397,6 +414,29 @@ public class UpgradeScheduler {
             saveTarget(target);
         }
         return reached;
+    }
+
+    private void finishNotBetter(Job job) {
+        boolean cleaned;
+        try {
+            cleaned=downloads.cleanOwnedStaging(job,List.of());
+        } catch(IOException|RuntimeException error) {
+            job.setState(JobState.VERIFYING);
+            job.setReasonCode("STAGING_CLEANUP_PENDING");
+            job.setMessage("候选质量未改善，自有暂存清理待重试");
+            job.setRetryAt(System.currentTimeMillis()+60000);
+            job.setRetryable(true);
+            commits.saveJob(job);
+            repository.event(job.getId(),"STAGING_CLEANUP_PENDING",job.getMessage());
+            return;
+        }
+        job.setState(JobState.NOT_BETTER);
+        job.setReasonCode("NOT_BETTER_AFTER_VERIFICATION");
+        job.setMessage(cleaned?"实际媒体字段未证明优于当前版本，已清理自有暂存，继续选择其他候选"
+                :"实际媒体字段未证明优于当前版本，保留下载，继续选择其他候选；条件改变后重新验证");
+        job.setRetryAt(0);
+        job.setRetryable(true);
+        commits.saveJob(job);
     }
 
     private void archiveSkipped(Job job) {
@@ -498,7 +538,16 @@ public class UpgradeScheduler {
     }
 
     private static String downloadKey(Target target,Release release) { return "download:"+target.getId()+":"+release.getInfoHash()+":"+target.getOutputRoot(); }
-    private static boolean sameChapter(Release first,Release second) { return Objects.equals(first.getSubjectId(),second.getSubjectId())&&Objects.equals(first.getChapterType(),second.getChapterType())&&Objects.equals(first.getSeason(),second.getSeason())&&Objects.equals(first.getContentEdition(),second.getContentEdition()); }
+    static boolean sameChapter(Release first,Release second) {
+        return Objects.equals(first.getSubjectId(),second.getSubjectId())
+                &&Objects.equals(first.getChapterType(),second.getChapterType())
+                &&Objects.equals(first.getContentEdition(),second.getContentEdition())
+                &&Objects.equals(comparisonSeason(first),comparisonSeason(second));
+    }
+
+    private static Integer comparisonSeason(Release release) {
+        return "MOVIE".equals(release.getChapterType())?release.getSeason():Objects.requireNonNullElse(release.getSeason(),1);
+    }
     private void complete(Job job,String message) { job.setState(JobState.COMPLETED); job.setReasonCode("SCAN_COMPLETE"); job.setMessage(message); job.setRetryable(false); commits.saveJob(job); }
     private void fail(Job job,Exception error) {
         if(job.getState()==JobState.COMPLETED) {

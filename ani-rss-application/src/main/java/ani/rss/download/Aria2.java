@@ -138,7 +138,11 @@ public class Aria2 implements BaseDownload {
                                 String name = info.getName();
                                 return StrUtil.isNotBlank(name);
                             })
-                            .map(Aria2TorrentsInfo.Torrent::toTorrentsInfo)
+                            .map(torrent -> {
+                                TorrentsInfo info=torrent.toTorrentsInfo();
+                                if("removed".equals(torrent.getStatus())) info.setState(TorrentsStateEnum.missingFiles);
+                                return info;
+                            })
                             .toList();
                 });
     }
@@ -191,7 +195,8 @@ public class Aria2 implements BaseDownload {
     public Boolean delete(TorrentsInfo torrentsInfo, Boolean deleteFiles) {
         String id = torrentsInfo.getId();
 
-        Aria2RpcBody aria2RpcBody = torrentsInfo.getState() == TorrentsStateEnum.stoppedUP
+        TorrentsStateEnum state=torrentsInfo.getState();
+        Aria2RpcBody aria2RpcBody = state==TorrentsStateEnum.stoppedUP || state==TorrentsStateEnum.error || state==TorrentsStateEnum.missingFiles
                 ? Aria2RpcBody.removeDownloadResult(id)
                 : Aria2RpcBody.remove(id);
 

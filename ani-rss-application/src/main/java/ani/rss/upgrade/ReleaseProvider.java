@@ -34,7 +34,7 @@ public class ReleaseProvider {
         if(cursor.getAliasIndex()>=0&&cursor.getQueryAliases().isEmpty()) cursor.setQueryAliases(new ArrayList<>(aliases));
         JsonObject response;
         if(cursor.getAliasIndex()<0) response=UpgradeHttp.get(url+"&subject="+target.getSubjectId(),Map.of());
-        else if(cursor.getAliasIndex()<aliases.size()) response=UpgradeHttp.execute(ani.rss.util.basic.HttpReq.get(url),Map.of(),Map.of("include",List.of(aliases.get(cursor.getAliasIndex()))));
+        else if(cursor.getAliasIndex()<aliases.size()) response=UpgradeHttp.get(url+"&include="+UpgradeHttp.query(aliases.get(cursor.getAliasIndex())),Map.of());
         else { cursor.setComplete(true); response=new JsonObject(); response.add("resources",new JsonArray()); }
         if(!response.has("resources")) throw new UpgradeHttp.SourceFailure("GARDEN_SCHEMA_CHANGED",false);
         JsonArray resources=response.getAsJsonArray("resources");
@@ -114,17 +114,19 @@ public class ReleaseProvider {
         if(!description.isBlank()) release.getEvidence().add(new Evidence("ANIMEGARDEN_DETAIL","description",description));
         release.setDetailAt(System.currentTimeMillis()); accept(release);
     }
+    private record FeedRules(ani.rss.entity.Ani subscription,String subgroup) {}
+
     public void rss(Target target) {
         Set<String> feeds=new LinkedHashSet<>(target.getRssUrls());
-        Map<String,List<ani.rss.entity.Ani>> subscriptions=new HashMap<>();
+        Map<String,List<FeedRules>> subscriptionRules=new LinkedHashMap<>();
         for(var subscription:ani.rss.util.other.AniUtil.ANI_LIST) {
             if(!Objects.toString(subscription.getBgmUrl(),"").matches(".*/subject/"+target.getSubjectId()+"(?:[/?#].*)?")) continue;
-            String url=subscription.getUrl();
-            if(url!=null&&!url.isBlank()) {
-                feeds.add(url);
-                subscriptions.computeIfAbsent(url,key->new ArrayList<>()).add(subscription);
-            }
+            addFeed(subscriptionRules,subscription.getUrl(),new FeedRules(subscription,subscription.getSubgroup()));
+            var standbyFeeds=subscription.getStandbyRssList();
+            if(standbyFeeds!=null) for(var standby:standbyFeeds) if(standby!=null)
+                addFeed(subscriptionRules,standby.getUrl(),new FeedRules(subscription,standby.getLabel()));
         }
+        feeds.addAll(subscriptionRules.keySet());
         Cursor mikanCursor=repository.get("upgrade_scan_cursors","mikan:"+target.getId(),Cursor.class).orElseGet(Cursor::new);
         feeds.addAll(mikanCursor.getDiscoveredFeeds());
         if(mikan!=null&&(mikanCursor.getSearchRevision()==0||mikanCursor.getLastSuccess()<System.currentTimeMillis()-86400000L)) {
@@ -143,6 +145,7 @@ public class ReleaseProvider {
                 repository.save("upgrade_scan_cursors",mikanCursor.getId(),target.getId(),null,"COMPLETE",1,mikanCursor);
             } catch(RuntimeException e) { repository.event(target.getId(),"MIKAN_SOURCE_DEFERRED","蜜柑补充源暂时不可用，保留 AnimeGarden 和自定义 RSS 的处理结果"); }
         }
+        int torrentBudget=8;
         for(String url:feeds) {
             String feedId="rss:"+target.getId()+":"+cn.hutool.crypto.SecureUtil.sha256(url);
             Cursor feed=repository.get("upgrade_scan_cursors",feedId,Cursor.class).orElseGet(Cursor::new);
@@ -150,21 +153,62 @@ public class ReleaseProvider {
             feed.setId(feedId); feed.setScope(target.getId());
             // Each feed is parsed without the subscription episode de-duplication.
             boolean bound=target.getVerifiedRssUrls().contains(url)||mikanCursor.getSearchRevision()>0&&mikanCursor.getDiscoveredFeeds().contains(url);
-            try { var items=bound?ItemsUtil.parseRaw(UpgradeHttp.getText(url)):ItemsUtil.getItemsRaw(url); for(var raw:items) {
-                if(!bound&&!SourceIdentityRules.rssTitleMatches(target,raw.title())) continue;
-                var rules=subscriptions.get(url);
-                if(rules!=null&&rules.stream().noneMatch(sub->ItemsUtil.isAllowedByDownloadRules(sub,
-                        new ani.rss.entity.Item().setTitle(raw.title()).setSubgroup(sub.getSubgroup()),ani.rss.util.other.ConfigUtil.CONFIG))) continue;
-                Release r=analysis.parse(raw.title(),target.getSubjectId(),"RSS"); r.setTargetId(target.getId());
-                if(bound) r.getEvidence().add(new Evidence("PROVIDER_SUBJECT_BINDING","identity",target.getSubjectId()));
-                r.setSourceId(feedId+":"+raw.id()); r.setTorrentUrl(raw.enclosure()); r.setInfoHash(ReleaseAnalysisService.canonicalHash(raw.enclosure()));
-                accept(r);
-            }
-                feed.setComplete(true); feed.setLastSuccess(System.currentTimeMillis()); feed.setTotal(items.size()); feed.setError(null);
+            try {
+                var items=bound?ItemsUtil.parseRaw(UpgradeHttp.getText(url)):ItemsUtil.getItemsRaw(url);
+                int deferredIndex=-1;
+                int start=feed.isComplete()?0:Math.min(feed.getOffset(),items.size());
+                for(int index=start;index<items.size();index++) {
+                    var raw=items.get(index);
+                    if(!bound&&!SourceIdentityRules.rssTitleMatches(target,raw.title())) continue;
+                    List<FeedRules> rules=subscriptionRules.get(url);
+                    if(rules!=null&&rules.stream().noneMatch(rule->ItemsUtil.isAllowedBySubscriptionRules(rule.subscription(),
+                            new ani.rss.entity.Item().setTitle(raw.title()).setSubgroup(rule.subgroup())))) continue;
+                    Release r=analysis.parse(raw.title(),target.getSubjectId(),"RSS"); r.setTargetId(target.getId());
+                    if(bound) r.getEvidence().add(new Evidence("PROVIDER_SUBJECT_BINDING","identity",target.getSubjectId()));
+                    r.setSourceId(feedId+":"+raw.id()); r.setTorrentUrl(raw.enclosure()); r.setInfoHash(ReleaseAnalysisService.canonicalHash(raw.enclosure()));
+                    if(r.getInfoHash()==null&&ItemsUtil.isTorrentLink(raw.enclosure())) {
+                        String sourceKey=releaseSourceKey(r);
+                        r.setInfoHash(repository.get("upgrade_release_sources",sourceKey,JsonObject.class)
+                                .flatMap(link->repository.get("upgrade_releases",UpgradeHttp.string(link,"releaseId"),Release.class))
+                                .filter(previous->Objects.equals(previous.getTorrentUrl(),raw.enclosure()))
+                                .map(Release::getInfoHash).orElse(null));
+                        if(r.getInfoHash()==null) {
+                            if(torrentBudget==0) {
+                                if(deferredIndex<0) deferredIndex=index;
+                            }
+                            else {
+                                torrentBudget--;
+                                try { r.setInfoHash(fetchTorrentHash(raw.enclosure())); }
+                                catch(java.io.IOException|IllegalArgumentException|UpgradeHttp.SourceFailure e) {
+                                    repository.event(target.getId(),"RSS_TORRENT_HASH_DEFERRED","一个 RSS 种子未能读取 infoHash，继续处理其他条目");
+                                }
+                            }
+                        }
+                    }
+                    accept(r);
+                }
+                feed.setComplete(deferredIndex<0); feed.setOffset(Math.max(0,deferredIndex));
+                feed.setLastSuccess(System.currentTimeMillis()); feed.setTotal(items.size()); feed.setError(null);
             } catch(RuntimeException e) { feed.setComplete(false); feed.setError("RSS_FETCH_FAILED"); repository.event(target.getId(),"RSS_SOURCE_DEFERRED","一个补充 RSS 获取失败，其他源继续检索"); }
             repository.save("upgrade_scan_cursors",feedId,target.getId(),null,feed.isComplete()?"COMPLETE":"DEFERRED",1,feed);
         }
     }
+    private static void addFeed(Map<String,List<FeedRules>> feeds,String url,FeedRules rules) {
+        if(url==null||url.isBlank()) return;
+        try { feeds.computeIfAbsent(UpgradeHttp.resourceUrl(url.strip()),key->new ArrayList<>()).add(rules); }
+        catch(IllegalArgumentException ignored) { }
+    }
+
+    private static String fetchTorrentHash(String url) throws java.io.IOException {
+        byte[] bytes=UpgradeHttp.getTorrent(url);
+        var file=java.nio.file.Files.createTempFile("anirss-rss-", ".torrent");
+        try {
+            java.nio.file.Files.write(file,bytes);
+            String hash=ani.rss.util.other.TorrentUtil.getCanonicalInfoHash(file.toFile());
+            return ReleaseAnalysisService.canonicalHash(hash);
+        } finally { java.nio.file.Files.deleteIfExists(file); }
+    }
+
     public static boolean verifiedTitle(Target target,String title) {
         return SourceIdentityRules.titleMatches(target,title);
     }
@@ -198,10 +242,13 @@ public class ReleaseProvider {
             }
         }
     }
+    private static String releaseSourceKey(Release r) {
+        return r.getTargetId()+":"+r.getSource()+":"+r.getSourceId();
+    }
     public synchronized Release accept(Release r) {
         String key=r.getTargetId()+":"+(r.getInfoHash()==null?r.getSource()+":"+r.getSourceId():r.getInfoHash());
         Release existing=repository.identity("upgrade_releases",key,Release.class).orElse(null);
-        String sourceKey=r.getTargetId()+":"+r.getSource()+":"+r.getSourceId();
+        String sourceKey=releaseSourceKey(r);
         JsonObject binding=repository.identity("upgrade_release_sources",sourceKey,JsonObject.class).orElse(null);
         Release provisional=binding==null?null:repository.get("upgrade_releases",UpgradeHttp.string(binding,"releaseId"),Release.class).orElse(null);
         if(provisional!=null&&provisional.getInfoHash()!=null&&r.getInfoHash()!=null&&!provisional.getInfoHash().equals(r.getInfoHash())) provisional=null;

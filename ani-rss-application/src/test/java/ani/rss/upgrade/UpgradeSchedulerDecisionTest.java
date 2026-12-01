@@ -121,7 +121,7 @@ class UpgradeSchedulerDecisionTest {
         JobFile file=new JobFile(); file.setAttributes(new ReleaseAnalysisService().parse("[A] Example - 01 [480p][CHS][MKV]","100","ACTUAL")); file.getAttributes().setSeason(1);
         when(downloads.verify(eq(job),any(Target.class),any(Release.class),eq(task))).thenReturn(List.of(file)); scheduler.process(job);
         assertEquals(JobState.NOT_BETTER,job.getState()); assertEquals(0,job.getReservedBytes()); assertTrue(job.isRetryable()); assertEquals("NOT_BETTER_AFTER_VERIFICATION",job.getReasonCode());
-        verify(space).release("download:negative"); verify(downloads,never()).submit(any(),any());
+        verify(space).release("download:negative"); verify(downloads,never()).submit(any(),any(),any());
     }
     @Test void aProtectedOldVersionCanBeRetainedWhileABetterNewVersionIsInstalled() throws Exception {
         Path oldFile=Files.writeString(Path.of(target.getOutputRoot()).resolve("protected.mkv"),"protected fixture");

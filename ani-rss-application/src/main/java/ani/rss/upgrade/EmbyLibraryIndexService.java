@@ -268,12 +268,12 @@ public class EmbyLibraryIndexService implements MediaInventoryService {
                             installed.setIndexAt(v.getIndexAt()); installed.setIndexBatch(v.getIndexBatch());
                             if(installed.getAttributes()!=null&&installed.getAttributes().getSeason()==null&&target.getSeason()!=null)
                                 installed.getAttributes().setSeason(target.getSeason());
-                            repository.save("upgrade_versions",installed.getId(),target.getId(),null,installed.isActive()?"ACTIVE":"RETIRED",1,installed); result.add(installed); continue;
+                            repository.save("upgrade_versions",installed.getId(),target.getId(),null,UpgradeCommitService.indexedVersionState(installed),1,installed); result.add(installed); continue;
                         }
                     }
-                    if(existing!=null) { v.setProtectedVersion(existing.isProtectedVersion()); v.setActive(existing.isActive()); v.setState(existing.isActive()?"ACTIVE":"RETIRED"); }
+                    if(existing!=null) { v.setProtectedVersion(existing.isProtectedVersion()); v.setActive(existing.isActive()); v.setState(UpgradeCommitService.indexedVersionState(existing)); }
                     if(ai!=null) { try { attributes.setId(v.getId()); ai.analyze(List.of(attributes)); } catch(RuntimeException ignored) { } }
-                    repository.save("upgrade_versions",v.getId(),target.getId(),null,v.isActive()?"ACTIVE":"RETIRED",1,v); result.add(v);
+                    repository.save("upgrade_versions",v.getId(),target.getId(),null,UpgradeCommitService.indexedVersionState(v),1,v); result.add(v);
                     for(JsonElement stream:UpgradeHttp.array(source,"MediaStreams")) {
                         JsonObject track=stream.getAsJsonObject(); String subtitlePath=UpgradeHttp.string(track,"Path");
                         if(!"Subtitle".equals(UpgradeHttp.string(track,"Type"))||subtitlePath==null||!track.has("IsExternal")||!track.get("IsExternal").getAsBoolean()) continue;
@@ -284,7 +284,7 @@ public class EmbyLibraryIndexService implements MediaInventoryService {
                             subtitle.setId(subtitleId); subtitle.setKind("SUBTITLE"); subtitle.setTargetId(target.getId()); subtitle.setLibraryId(target.getLibraryId()); subtitle.setEmbyItemId(id); subtitle.setMediaSourceId(v.getMediaSourceId());
                             subtitle.setPath(local.toString()); subtitle.setRemotePath(subtitlePath); subtitle.setOrigin("EMBY_ADOPTED"); subtitle.setIndexAt(cursor.getLastSuccess()); subtitle.setIndexBatch(cursor.getCompletedBatch());
                             subtitle.setAttributes(attributes); subtitle.getRelatedVersionIds().add(v.getId()); subtitle.setAccessible(true); subtitle.setSize(Files.size(local)); subtitle.setModifiedAt(Files.getLastModifiedTime(local).toMillis());
-                            observedPaths.add(local.toString()); repository.save("upgrade_versions",subtitleId,target.getId(),null,subtitle.isActive()?"ACTIVE":"RETIRED",1,subtitle);
+                            observedPaths.add(local.toString()); repository.save("upgrade_versions",subtitleId,target.getId(),null,UpgradeCommitService.indexedVersionState(subtitle),1,subtitle);
                         } catch(java.io.IOException|IllegalArgumentException error) { repository.event(v.getId(),"EXTERNAL_SUBTITLE_UNMAPPED","已有外挂字幕路径无法安全接管，保留该字幕文件"); }
                     }
                 }

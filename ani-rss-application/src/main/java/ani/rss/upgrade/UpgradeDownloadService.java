@@ -24,7 +24,8 @@ public class UpgradeDownloadService {
     public static String downloaderIdentity(ani.rss.entity.Config config) {
         return cn.hutool.crypto.SecureUtil.sha256(config.getDownloadToolType()+"\n"+config.getDownloadToolHost()+"\n"+config.getDownloadToolUsername());
     }
-    public TorrentsInfo submit(Job job,Release release) throws IOException {
+    public TorrentsInfo submit(Job job,Target target,Release release) throws IOException {
+        requireOutputRoot(target);
         var config=ConfigUtil.snapshot(); UpgradeSettings s=config.getUpgrade();
         if(config.getUpgradeMode()!=UpgradeMode.AUTOMATIC||!Objects.equals(config.getUpgradeModeRevision(),job.getGeneration())) throw new IOException("MODE_CHANGED");
         if(s.getStagingRoot()==null||s.getStagingRoot().isBlank()) throw new IOException("STAGING_ROOT_REQUIRED");
@@ -34,7 +35,7 @@ public class UpgradeDownloadService {
             Path library=Path.of(mapping.localRoot()).toAbsolutePath().normalize();
             if(staging.startsWith(library)||library.startsWith(staging)) throw new IOException("STAGING_OVERLAPS_LIBRARY");
         }
-        for(String output:List.of(s.getTvRoot(),s.getMovieRoot())) if(output!=null&&!output.isBlank()) {
+        for(String output:Arrays.asList(s.getTvRoot(),s.getMovieRoot(),target.getOutputRoot())) if(output!=null&&!output.isBlank()) {
             Path library=Path.of(output).toAbsolutePath().normalize();
             if(staging.startsWith(library)||library.startsWith(staging)) throw new IOException("STAGING_OVERLAPS_LIBRARY");
         }
@@ -91,6 +92,16 @@ public class UpgradeDownloadService {
         ownership.activate(job);
         return null;
     }
+    static Path requireOutputRoot(Target target) throws IOException {
+        String root=target.getOutputRoot();
+        if(root==null||root.isBlank()) throw new IOException("OUTPUT_ROOT_REQUIRED");
+        try {
+            Path output=Path.of(root).toAbsolutePath().normalize();
+            if(Files.isDirectory(output)) return output;
+        } catch(InvalidPathException ignored) { }
+        throw new IOException("OUTPUT_ROOT_NOT_ACCESSIBLE");
+    }
+
     private String remotePath(Path local,UpgradeSettings settings) {
         // map() uses native Path for its destination, so serialize foreign paths
         // lexically here to retain UNC/Linux roots on a Windows server.
@@ -120,6 +131,9 @@ public class UpgradeDownloadService {
         return found;
     }
     public void stopOwned(Job job) throws IOException {
+        stopOwned(job,Set.of());
+    }
+    private void stopOwned(Job job,Set<String> detachedVersions) throws IOException {
         if(job.getRemoteTaskId()==null) return;
         UpgradeOwnershipService ownership=new UpgradeOwnershipService();
         if(!ownership.owns(job)) { job.setRemoteTaskId(null); return; }
@@ -131,7 +145,7 @@ public class UpgradeDownloadService {
             job.setReservedBytes(0); job.setRemoteTaskId(null); return;
         }
         String ownedHash=ownership.infoHash(job).orElse(null);
-        if(ownedHash!=null&&repository.all("upgrade_versions",null,"ACTIVE",Version.class).stream().anyMatch(v->ownedHash.equalsIgnoreCase(v.getDownloadHash()))) {
+        if(ownedHash!=null&&repository.all("upgrade_versions",null,"ACTIVE",Version.class).stream().anyMatch(v->!detachedVersions.contains(v.getId())&&ownedHash.equalsIgnoreCase(v.getDownloadHash()))) {
             job.setRemoteTaskId(null); return;
         }
         var config=ConfigUtil.snapshot();
@@ -144,6 +158,75 @@ public class UpgradeDownloadService {
         }
         ownership.stopped(job); job.setRemoteTaskId(null);
     }
+    boolean cleanOwnedStaging(Job job,List<JobFile> copiedFiles) throws IOException {
+        var settings=ConfigUtil.snapshot().getUpgrade();
+        if(!settings.isAutoCleanStaging()||settings.getStagingRoot()==null||settings.getStagingRoot().isBlank()||job.getStagingPath()==null) return false;
+        var ownership=new UpgradeOwnershipService();
+        String stoppedRoot=ownership.stoppedSaveRoot(job);
+        String ownedRoot=stoppedRoot==null?ownership.saveRoot(job):stoppedRoot;
+        if(ownedRoot==null) return false;
+        Path staging=Path.of(settings.getStagingRoot()).toAbsolutePath().normalize();
+        Path upgradeRoot=staging.resolve(".ani-rss-upgrade");
+        Path directory=upgradeRoot.resolve(job.getId()).normalize();
+        if(!upgradeRoot.equals(directory.getParent())||!directory.equals(Path.of(job.getStagingPath()).toAbsolutePath().normalize())) return false;
+        try { if(!directory.equals(paths.map(ownedRoot,settings.getDownloaderMappings()))) return false; }
+        catch(IllegalArgumentException ignored) { return false; }
+        paths.requireSafe(directory,staging,false);
+
+        Set<String> detachedVersions=new HashSet<>();
+        List<Path> copiedSources=new ArrayList<>();
+        for(JobFile file:copiedFiles) {
+            Path source=Path.of(file.getSource()).toAbsolutePath().normalize();
+            if(source.equals(directory)||!source.startsWith(directory)) return false;
+            paths.requireSafe(source,staging,false);
+            if(Files.exists(source,LinkOption.NOFOLLOW_LINKS)) {
+                paths.requireSafe(source,staging,true);
+                Path destination=Path.of(file.getDestination());
+                if(Files.isSameFile(source,destination)) return false;
+                if(Files.size(source)!=file.getSize()||!MediaVerificationService.sha256(source).equals(file.getSha256()))
+                    throw new IOException("STAGING_SOURCE_CHANGED");
+            }
+            detachedVersions.add(file.getVersionId());
+            copiedSources.add(source);
+        }
+
+        String hash=ownership.infoHash(job).orElse(null);
+        if(stagingReferenced(job,directory,detachedVersions,hash)) return false;
+        if(stoppedRoot==null) stopOwned(job,detachedVersions);
+        if(ownership.stoppedSaveRoot(job)==null) return false;
+        job.setRemoteTaskId(null);
+
+        List<Path> deletions=copiedSources;
+        if(copiedFiles.isEmpty()&&Files.exists(directory,LinkOption.NOFOLLOW_LINKS)) {
+            try(var tree=Files.walk(directory)) { deletions=tree.sorted(Comparator.reverseOrder()).toList(); }
+        }
+        try(var lease=UpgradeFileCoordinator.lease()) {
+            if(ownership.stoppedSaveRoot(job)==null||stagingReferenced(job,directory,detachedVersions,hash)) return false;
+            for(Path entry:deletions) paths.requireSafe(entry,staging,false);
+            for(Path entry:deletions) Files.deleteIfExists(entry);
+        }
+        space.release("download:"+job.getId());
+        job.setReservedBytes(0);
+        return true;
+    }
+
+    private boolean stagingReferenced(Job job,Path directory,Set<String> detachedVersions,String hash) {
+        if(repository.transferConsumer(job).isPresent()) return true;
+        boolean sharedDirectory=repository.all("upgrade_jobs",null,null,Job.class).stream()
+                .anyMatch(other->!Objects.equals(job.getId(),other.getId())
+                        &&!Set.of(JobState.COMPLETED,JobState.CANCELLED,JobState.FAILED,JobState.NOT_BETTER).contains(other.getState())
+                        &&inside(other.getStagingPath(),directory));
+        return sharedDirectory||repository.all("upgrade_versions",null,"ACTIVE",Version.class).stream().anyMatch(version->
+                inside(version.getPath(),directory)||!detachedVersions.contains(version.getId())
+                        &&(inside(version.getSourcePath(),directory)||hash!=null&&hash.equalsIgnoreCase(version.getDownloadHash())));
+    }
+
+    private static boolean inside(String path,Path directory) {
+        if(path==null||path.isBlank()) return false;
+        try { return Path.of(path).toAbsolutePath().normalize().startsWith(directory); }
+        catch(InvalidPathException ignored) { return false; }
+    }
+
     public List<JobFile> verify(Job job,Target target,Release release,TorrentsInfo task) throws IOException {
         if(!task.finished()||task.getFilesSupplier()==null) throw new IOException("DOWNLOAD_NOT_COMPLETE");
         UpgradeSettings settings=ConfigUtil.snapshot().getUpgrade();
@@ -168,11 +251,13 @@ public class UpgradeDownloadService {
         for(Path video:videos) {
             Release filename=analysis.parse(UpgradePaths.fileName(video),target.getSubjectId(),"TORRENT_FILE");
             SubjectEpisodeResolver.normalizeChapters(target,filename);
-            if(scopedCollection&&Collections.disjoint(filename.getEpisodes(),release.getEpisodes())) continue;
-            if("EXTRA".equals(filename.getChapterType())) continue;
-            if(videos.size()>1&&(!"NORMAL".equals(filename.getChapterType())&&!filename.getChapterType().equals(release.getChapterType())||filename.getEpisodes().isEmpty())) {
-                repository.event(job.getId(),"BATCH_FILE_IDENTITY_DEFERRED","合集中的一个文件章节未明确，保留该文件，继续验证可识别章节"); continue;
+            if(videos.size()>1&&(filename.getEpisodes().isEmpty()
+                    ||!release.getEpisodes().containsAll(filename.getEpisodes())
+                    ||!"NORMAL".equals(filename.getChapterType())&&!filename.getChapterType().equals(release.getChapterType()))) {
+                repository.event(job.getId(),"BATCH_FILE_SKIPPED","合集中的一个文件不在已声明章节范围内或章节未明确，继续验证其他文件");
+                continue;
             }
+            if("EXTRA".equals(filename.getChapterType())) continue;
             if(SourceIdentityRules.unverifiedRss(target,release,UpgradePaths.fileName(video))) throw new IOException("RSS_FILE_IDENTITY_UNVERIFIED");
             if(filename.getSeason()!=null&&release.getSeason()!=null&&!filename.getSeason().equals(release.getSeason())) throw new IOException("FILE_SEASON_IDENTITY_CONFLICT");
             if(!filename.getEpisodes().isEmpty()&&!release.getEpisodes().containsAll(filename.getEpisodes())) throw new IOException("FILE_CHAPTER_IDENTITY_CONFLICT");
@@ -180,9 +265,7 @@ public class UpgradeDownloadService {
             if(!"NORMAL".equals(filename.getChapterType())&&!filename.getChapterType().equals(release.getChapterType())) throw new IOException("FILE_CHAPTER_TYPE_CONFLICT");
             Release declared=GsonStatic.fromJson(GsonStatic.toJson(release),Release.class);
             if(videos.size()>1) {
-                if(filename.getEpisodes().isEmpty()) throw new IOException("BATCH_FILE_CHAPTER_UNKNOWN");
                 declared.setEpisodes(filename.getEpisodes()); declared.setChapterType(filename.getChapterType());
-                if(!release.getEpisodes().containsAll(declared.getEpisodes())) continue;
             }
             var verified=verification.verify(video,declared,settings);
             Release actual=verified.attributes();
@@ -194,7 +277,9 @@ public class UpgradeDownloadService {
             String template=ConfigUtil.snapshot().getRenameTemplate();
             if(template==null||template.isBlank()) template="${title} S${seasonFormat}E${episodeFormat}";
             Integer identifiedSeason=target.getSeason()==null?declared.getSeason():target.getSeason();
-            String season=String.valueOf(identifiedSeason==null?1:identifiedSeason);
+            if(actual.getSeason()==null&&!"MOVIE".equals(actual.getChapterType())&&!SubjectEpisodeResolver.isMovie(target))
+                actual.setSeason(Objects.requireNonNullElse(identifiedSeason,1));
+            String season=String.valueOf(Objects.requireNonNullElse(identifiedSeason,1));
             List<String> displayEpisodes=declared.getEpisodes().stream().map(e->SubjectEpisodeResolver.displayChapter(target,Integer.valueOf(season),e)).toList();
             String episode=String.join("-",displayEpisodes);
             String formattedEpisode=String.join("-",displayEpisodes.stream().map(e->{ try { var n=new java.math.BigDecimal(e); return String.format("%02d",n.intValue())+(n.stripTrailingZeros().scale()>0?e.substring(e.indexOf('.')):""); } catch(RuntimeException ignored) { return e; } }).toList());

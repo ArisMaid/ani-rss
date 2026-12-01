@@ -2,13 +2,70 @@ export const dimensionLabels = {
     SUBTITLES: '字幕组合', GROUP: '字幕组', RESOLUTION: '分辨率',
     SOURCE: '来源类型', PACKAGING: '字幕封装', CODEC: '编码', CORRECTION: '修订版本'
 }
+export const scopeModeLabels = {
+    CURRENT_SEASON: '自动追当季',
+    QUARTER: '指定年份与季度',
+    DATE_RANGE: '自定义时间段'
+}
+export const actionModeLabels = {
+    ARCHIVE_ONCE: '仅下载最优一次',
+    AUTO_UPGRADE: '持续自动洗版'
+}
+export const subjectTypeOptions = ['TV', 'WEB', '剧场版', 'OVA']
+
 export const jobLabels = {
     QUEUED: '等待执行', DOWNLOADING: '下载中', VERIFYING: '媒体校验', READY_TO_COMMIT: '等待安装',
     INSTALLING: '安装中', INSTALLED: '新版已安装', CLEANING_OLD: '清理旧版', COMPLETED: '完成',
     CLEANUP_PENDING: '新版可用，清理待重试', WAITING_EVIDENCE: '等待补证', WAITING_AI: '等待 AI',
     NEEDS_REVIEW: '需要修正', RETRY_WAIT: '等待重试', PAUSED: '暂停', CANCELLED: '已取消',
-    FAILED: '失败', WAITING_LIBRARY: '完结档案，待关联媒体库', NOT_BETTER: '未优于现有版本', UPGRADE: '满足升级条件', REJECTED: '不满足硬条件',
-    IDENTITY_CONFLICT: '身份冲突', ANALYZING: '解析中', MONITORING: '持续监控', NO_RESOURCE: '暂未找到资源', WAITING_PREMIERE: '等待播出', WAITING_PREMIERE_EVIDENCE: '首播日期待补证', UNAVAILABLE: '候选暂不可用', UNSUPPORTED: '不支持的资源格式', MERGED: '已归并资源身份'
+    FAILED: '失败', WAITING_LIBRARY: '完结档案，待关联目标库', NOT_BETTER: '未优于现有版本', UPGRADE: '满足升级条件', REJECTED: '不满足硬条件',
+    IDENTITY_CONFLICT: '身份冲突', ANALYZING: '解析中', MONITORING: '持续监控', NO_RESOURCE: '暂未找到资源', WAITING_PREMIERE: '等待播出', WAITING_PREMIERE_EVIDENCE: '首播日期待补证', UNAVAILABLE: '候选暂不可用', UNSUPPORTED: '不支持的资源格式', MERGED: '已归并资源身份',
+    YIELDED_TO_MANUAL_SUBSCRIPTION: '已让权给首页手动订阅',
+    SUPERSEDED_SEEDING: '已替换（旧文件做种暂留）',
+    SUPERSEDED_RETAINED: '已替换（人工保留旧文件）',
+    LOCAL_ADOPTED: '本地目录接管',
+    EMBY_ADOPTED: 'Emby 接管',
+    AUTOMATIC_UPGRADE: '自动化安装'
+}
+export function effectiveScopeMode(campaign) {
+    if (campaign?.scopeMode) return campaign.scopeMode
+    return campaign?.catalogSource === 'MIKAN' ? 'QUARTER' : 'DATE_RANGE'
+}
+export function effectiveActionMode(campaign) {
+    return campaign?.actionMode || 'AUTO_UPGRADE'
+}
+export function campaignScopeSummary(campaign) {
+    const mode = effectiveScopeMode(campaign)
+    if (mode === 'CURRENT_SEASON') {
+        return campaign?.activeYear && campaign?.activeSeason
+            ? `自动追当季（${campaign.activeYear} 年${campaign.activeSeason}季）`
+            : '自动追当季'
+    }
+    if (mode === 'QUARTER') {
+        return campaign?.mikanYear && campaign?.mikanSeason
+            ? `${campaign.mikanYear} 年 · ${campaign.mikanSeason}季`
+            : '指定季度'
+    }
+    return campaign?.startDate && campaign?.endDate
+        ? `${campaign.startDate} 至 ${campaign.endDate}`
+        : '自定义时间段'
+}
+export function libraryLabel(libraryId) {
+    if (!libraryId || libraryId === 'UNASSIGNED') return '仅订阅监测'
+    if (libraryId === 'LOCAL') return '本地媒体目录'
+    return libraryId
+}
+export function canRetryJob(row) {
+    if (!row || row.state === 'COMPLETED') return false
+    return Boolean(
+        row.retryable
+        || ['PAUSED', 'NEEDS_REVIEW', 'CLEANUP_PENDING'].includes(row.state)
+        || row.reasonCode === 'CANCEL_STOP_PENDING'
+    )
+}
+export function canCancelJob(row) {
+    if (!row) return false
+    return !['INSTALLING', 'INSTALLED', 'CLEANING_OLD', 'CLEANUP_PENDING', 'COMPLETED', 'CANCELLED'].includes(row.state)
 }
 export function moveDimension(values, from, to) {
     const result = [...values]
@@ -17,7 +74,7 @@ export function moveDimension(values, from, to) {
     return result
 }
 export function parseMappings(text) {
-    return text.split('\n').map(row => row.trim()).filter(Boolean).map(row => {
+    return (text || '').split('\n').map(row => row.trim()).filter(Boolean).map(row => {
         const position = row.indexOf(' => ')
         if (position < 1 || !row.slice(position + 4).trim()) throw new Error('路径映射每行使用：远端根目录 => 本地根目录')
         return {remoteRoot: row.slice(0, position).trim(), localRoot: row.slice(position + 4).trim()}
@@ -39,7 +96,7 @@ export function mikanSeasonChoices(seasons, year) {
 }
 export function defaultPolicy() {
     return {
-        name: '默认质量规则', revision: 1, dimensions: ['SUBTITLES', 'GROUP', 'RESOLUTION'],
+        name: '默认质量规则', revision: 1, dimensions: ['SUBTITLES', 'GROUP', 'SOURCE', 'RESOLUTION', 'CORRECTION'],
         subtitles: ['CHS+CHT+JPN', 'CHS+JPN', 'CHS+CHT', 'CHS', 'CHT+JPN', 'CHT'], groups: [],
         groupAliases: {}, resolutions: [2160, 1080, 720, 480], sources: ['BD', 'WEB', 'TV', 'DVD'],
         packaging: ['SOFT', 'EXTERNAL', 'HARD'], codecs: ['AV1', 'HEVC', 'AVC'], minimumResolution: 720,

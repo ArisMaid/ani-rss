@@ -92,6 +92,8 @@ public class TransmissionTorrentsInfo implements Serializable {
         }
 
         private TorrentsStateEnum getTorrentsStateEnum() {
+            if (status == 5) return TorrentsStateEnum.queuedUP;
+
             // 做种中
             if (status == 6) {
                 return TorrentsStateEnum.stalledUP;

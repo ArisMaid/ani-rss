@@ -211,36 +211,55 @@ public class DeepSeekAnalysisClient implements AiAnalysisClient {
                 JsonElement value=field.get("value"); boolean accepted=false;
                 try {
                     switch(Objects.toString(name,"")) {
-                        case "resolution" -> { int v=value.getAsInt(); if(r.getResolution()==null&&Set.of(480,720,1080,2160).contains(v)&&quote.contains(Integer.toString(v))) { r.setResolution(v); accepted=true; } }
-                        case "season" -> { int v=value.getAsInt(); if(r.getSeason()==null&&v>=0&&v<100&&quote.matches("(?is).*(?:S0*"+v+"\\b|第.{1,3}季).*")) { r.setSeason(v); accepted=true; } }
+                        case "resolution" -> { int v=positiveInteger(value,16384); if(r.getResolution()==null) { r.setResolution(v); accepted=true; } }
+                        case "season" -> { int v=positiveInteger(value,1000); if(r.getSeason()==null) { r.setSeason(v); accepted=true; } }
                         case "groups" -> { if(r.getGroups().isEmpty()&&value.isJsonArray()&&value.getAsJsonArray().size()<=8) {
                             Set<String> names=new TreeSet<>(); for(JsonElement e:value.getAsJsonArray()) { String group=e.getAsString(); if(group.length()>100||group.isBlank()||!quote.contains(group)) throw new IllegalArgumentException(); names.add(group); }
                             r.setGroups(names); accepted=true;
                         } }
                         case "languages" -> {
-                            Release proven=new ReleaseAnalysisService().parse(quote,r.getSubjectId(),"AI_QUOTE");
-                            for(JsonElement e:value.getAsJsonArray()) if(proven.getLanguages().contains(e.getAsString())) { r.getLanguages().add(e.getAsString()); accepted=true; }
+                            if(audioOnlyQuote(quote)) continue;
+                            Set<String> languages=new TreeSet<>();
+                            for(JsonElement e:value.getAsJsonArray()) {
+                                String language=e.getAsString();
+                                if(!Set.of("CHS","CHT","JPN").contains(language)) throw new IllegalArgumentException();
+                                languages.add(language);
+                            }
+                            if(!languages.isEmpty()) {
+                                r.getLanguages().addAll(languages);
+                                if(!Collections.disjoint(languages,Set.of("CHS","CHT"))) r.getLanguages().remove("ZHO");
+                                accepted=true;
+                            }
                         }
                         case "episodes" -> {
                             if(r.getEpisodes().isEmpty()) {
-                                Release proven=new ReleaseAnalysisService().parse(quote,r.getSubjectId(),"AI_QUOTE");
                                 Set<String> values=new TreeSet<>(); for(JsonElement e:value.getAsJsonArray()) values.add(ReleaseAnalysisService.number(e.getAsString()));
-                                if(!values.isEmpty()&&proven.getEpisodes().containsAll(values)) { r.setEpisodes(values); accepted=true; }
+                                if(!values.isEmpty()) { r.setEpisodes(values); accepted=true; }
                             }
                         }
-                        case "subtitleLayout","subtitlePackaging","codec","correction" -> {
-                            Release proven=new ReleaseAnalysisService().parse(quote,r.getSubjectId(),"AI_QUOTE"); String v=value.getAsString();
-                            if("subtitleLayout".equals(name)&&r.getSubtitleLayout()==null&&Objects.equals(v,proven.getSubtitleLayout())) { r.setSubtitleLayout(v); accepted=true; }
-                            if("subtitlePackaging".equals(name)&&r.getSubtitlePackaging()==null&&Objects.equals(v,proven.getSubtitlePackaging())) { r.setSubtitlePackaging(v); accepted=true; }
-                            if("codec".equals(name)&&r.getCodec()==null&&Objects.equals(v,proven.getCodec())) { r.setCodec(v); accepted=true; }
-                            if("correction".equals(name)&&Objects.equals(value.getAsInt(),proven.getCorrection())) { r.setCorrection(value.getAsInt()); accepted=true; }
-                        }
+                        case "subtitleLayout" -> { String v=value.getAsString(); if(r.getSubtitleLayout()==null&&Set.of("BILINGUAL","MONOLINGUAL").contains(v)) { r.setSubtitleLayout(v); accepted=true; } }
+                        case "subtitlePackaging" -> { String v=value.getAsString(); if(r.getSubtitlePackaging()==null&&Set.of("SOFT","EXTERNAL","HARD").contains(v)) { r.setSubtitlePackaging(v); accepted=true; } }
+                        case "codec" -> { String v=value.getAsString(); if(r.getCodec()==null&&Set.of("AV1","HEVC","AVC").contains(v)) { r.setCodec(v); accepted=true; } }
+                        case "correction" -> { r.setCorrection(positiveInteger(value,20)); accepted=true; }
                         default -> { }
                     }
                 } catch(RuntimeException ignored) { /* Reject this field, keep independent valid fields. */ }
                 if(accepted) r.getEvidence().add(new Evidence("DEEPSEEK:"+PROMPT_VERSION,name,quote));
             }
         }
+    }
+
+    private static boolean audioOnlyQuote(String quote) {
+        String remainder=quote.replaceAll("(?i)\\b(?:(?:JAP|JPN|JP|CHS|CHT|Japanese|Chinese)[ ._-]+)?Audio\\b"
+                +"|\\b(?:AAC|FLAC|DTS|AC3|EAC3|TrueHD)\\b|(?:日语|日語|日文|中文)?(?:音轨|音軌)", "");
+        return !remainder.equals(quote)&&remainder.matches("[\\p{P}\\p{Z}\\s\\d.+]*");
+    }
+
+    private static int positiveInteger(JsonElement value,int maximum) {
+        if(!value.isJsonPrimitive()||!value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException();
+        int number=value.getAsBigDecimal().intValueExact();
+        if(number<1||number>maximum) throw new IllegalArgumentException();
+        return number;
     }
 
     private synchronized void checkCircuit(String identity) {

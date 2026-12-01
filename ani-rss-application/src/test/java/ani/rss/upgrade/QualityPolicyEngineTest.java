@@ -28,15 +28,15 @@ class QualityPolicyEngineTest {
         Release next=release("A",2160,"CHS"),old=release("B",1080,"CHS"); next.getGroups().clear(); old.getGroups().clear();
         assertEquals(QualityPolicyEngine.Verdict.UPGRADE,engine.evaluate(p,next,old).verdict());
         p.setDimensions(List.of(QualityPolicyEngine.Dimension.GROUP,QualityPolicyEngine.Dimension.RESOLUTION));
-        assertEquals(QualityPolicyEngine.Verdict.WAITING_EVIDENCE,engine.evaluate(p,next,old).verdict());
+        assertEquals("RESOLUTION",engine.evaluate(p,next,old).decisiveField());
         next.getGroups().add("OTHER"); old.getGroups().add("OTHER2");
         assertEquals(QualityPolicyEngine.Verdict.UPGRADE,engine.evaluate(p,next,old).verdict());
     }
-    @Test void equalQualityNeverUpgradesAndCorrectionsAreOptIn() {
+    @Test void correctionsParticipateByDefaultAndCanBeDisabled() {
         var p=new QualityPolicyEngine.Policy(); Release next=release("A",1080,"CHS"),old=release("A",1080,"CHS"); next.setCorrection(2);
+        assertEquals("CORRECTION",engine.evaluate(p,next,old).decisiveField());
+        p.getDimensions().remove(QualityPolicyEngine.Dimension.CORRECTION);
         assertEquals(QualityPolicyEngine.Verdict.NOT_BETTER,engine.evaluate(p,next,old).verdict());
-        p.getDimensions().add(QualityPolicyEngine.Dimension.CORRECTION);
-        assertEquals(QualityPolicyEngine.Verdict.UPGRADE,engine.evaluate(p,next,old).verdict());
     }
     @Test void rejectsWrongSubjectSeasonSpecialAndIncompleteBatchCoverage() {
         var p=new QualityPolicyEngine.Policy(); Release next=release("A",2160,"CHS"),old=release("A",1080,"CHS");
@@ -64,7 +64,7 @@ class QualityPolicyEngineTest {
         assertEquals(Set.of("ZHO"),r.getLanguages());
         var p=new QualityPolicyEngine.Policy();
         assertEquals(QualityPolicyEngine.Verdict.UPGRADE,engine.evaluate(p,r,null).verdict());
-        assertEquals(QualityPolicyEngine.Verdict.WAITING_EVIDENCE,engine.evaluate(p,r,release("A",1080,"CHS")).verdict());
+        assertEquals("CANDIDATE_UNKNOWN_LOWER",engine.evaluate(p,r,release("A",1080,"CHS")).reasonCode());
         p.setRequiredLanguages(Set.of("CHS"));
         assertEquals(QualityPolicyEngine.Verdict.WAITING_EVIDENCE,engine.evaluate(p,r,null).verdict());
         track.addProperty("Title","简体中文"); EmbyLibraryIndexService.mergeSubtitle(r,track);

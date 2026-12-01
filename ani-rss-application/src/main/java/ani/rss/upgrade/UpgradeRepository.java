@@ -201,6 +201,17 @@ public class UpgradeRepository {
             }
         });
     }
+    public boolean commitPendingForTarget(String targetId,String exceptJobId) {
+        return DatabaseManager.withConnection(c -> {
+            String sql = "SELECT 1 FROM upgrade_jobs WHERE parent_id=? AND id<>? "
+                    + "AND state IN ('INSTALLING','INSTALLED','CLEANING_OLD','CLEANUP_PENDING') LIMIT 1";
+            try(var query=c.prepareStatement(sql)) {
+                query.setString(1,targetId);
+                query.setString(2,exceptJobId);
+                try(var result=query.executeQuery()) { return result.next(); }
+            }
+        });
+    }
     public long jobCount(String state) {
         return DatabaseManager.withConnection(c->{
             try(var s=c.prepareStatement("SELECT COUNT(*) FROM upgrade_jobs WHERE state=?")) {

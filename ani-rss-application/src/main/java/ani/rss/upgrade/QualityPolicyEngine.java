@@ -13,7 +13,7 @@ public class QualityPolicyEngine {
         private String id;
         private String name = "默认质量规则";
         private long revision = 1;
-        private List<Dimension> dimensions = new ArrayList<>(List.of(Dimension.SUBTITLES,Dimension.GROUP,Dimension.RESOLUTION));
+        private List<Dimension> dimensions = new ArrayList<>(List.of(Dimension.SUBTITLES,Dimension.GROUP,Dimension.SOURCE,Dimension.RESOLUTION,Dimension.CORRECTION));
         private List<String> subtitles = new ArrayList<>(List.of("CHS+CHT+JPN","CHS+JPN","CHS+CHT","CHS","CHT+JPN","CHT"));
         private List<String> groups = new ArrayList<>();
         private Map<String,String> groupAliases = new LinkedHashMap<>();
@@ -75,10 +75,7 @@ public class QualityPolicyEngine {
             return decision(Verdict.WAITING_EVIDENCE,"CHAPTER_IDENTITY_UNRESOLVED","identity",why,"发布章节与作品章节资料尚未对应，继续补证");
         if (candidate == null || candidate.getSubjectId()==null || candidate.getEpisodes().isEmpty())
             return decision(Verdict.WAITING_EVIDENCE,"CHAPTER_IDENTITY_MISSING","identity",why,"需要作品与章节覆盖证据");
-        if (current != null && (!Objects.equals(candidate.getSubjectId(),current.getSubjectId())
-                || !Objects.equals(candidate.getSeason(),current.getSeason())
-                || !Objects.equals(candidate.getChapterType(),current.getChapterType())
-                || !Objects.equals(candidate.getContentEdition(),current.getContentEdition())
+        if (current != null && (!UpgradeScheduler.sameChapter(candidate,current)
                 || !(chapter==null?candidate.getEpisodes().containsAll(current.getEpisodes()):candidate.getEpisodes().contains(chapter)&&current.getEpisodes().contains(chapter))))
             return decision(Verdict.IDENTITY_CONFLICT,"COVERAGE_IDENTITY_CONFLICT","identity",why,"作品、季、章节类型或多集覆盖不一致");
         Condition hard = conditions(p,candidate,why,discovery);
@@ -89,15 +86,25 @@ public class QualityPolicyEngine {
             return decision(Verdict.UPGRADE,"REPAIR_HARD_CONDITION","hardConditions",why,"已有版本违反硬条件，新版本满足，执行修复升级");
         for (Dimension d:p.getDimensions()) {
             if (d==Dimension.GROUP && p.getGroups().isEmpty()) continue;
+            boolean nextKnown=known(p,d,candidate), oldKnown=known(p,d,current);
+            if(!nextKnown&&!oldKnown) {
+                why.add(d+" 双方未知，继续比较下一维度");
+                continue;
+            }
+            if(!oldKnown) {
+                if(preferred(p,d,candidate)) return decision(Verdict.UPGRADE,"KNOWN_BETTER_THAN_UNKNOWN",d.name(),why,d+" 新版命中优选，旧版未知");
+                continue;
+            }
+            if(!nextKnown) {
+                if(preferred(p,d,current)) return decision(Verdict.NOT_BETTER,"CANDIDATE_UNKNOWN_LOWER",d.name(),why,d+" 旧版命中优选，新版未知");
+                continue;
+            }
             Interval next=rank(p,d,candidate), old=rank(p,d,current);
             if (next.worst<old.best)
-                return decision(Verdict.UPGRADE,"PRIORITY_IMPROVED",d.name(),why,d+" 优先级改善；低优先级下降不影响本次结论");
+                return decision(Verdict.UPGRADE,"PRIORITY_IMPROVED",d.name(),why,d+" 优先级改善");
             if (next.best>old.worst)
                 return decision(Verdict.NOT_BETTER,"PRIORITY_LOWER",d.name(),why,d+" 低于已有版本");
-            if (next.best==next.worst && old.best==old.worst && next.best==old.best) { why.add(d+" 同级"); continue; }
-            // Equal unknown observations are not equal quality: either can occupy
-            // a decisive rank. Unknown is deliberately distinct from unlisted.
-            return decision(Verdict.WAITING_EVIDENCE,"DECISIVE_FIELD_UNKNOWN",d.name(),why,"需要补充 "+d+"，该字段可能改变优先级结论");
+            why.add(d+" 同级");
         }
         return decision(Verdict.NOT_BETTER,"SAME_QUALITY","",why,"所有参与维度同级，保留已有版本");
     }
@@ -168,6 +175,31 @@ public class QualityPolicyEngine {
             return ordered.size();
         }
         return 0;
+    }
+
+    private boolean known(Policy p,Dimension dimension,Release r) {
+        return switch(dimension) {
+            case RESOLUTION -> r.getResolution()!=null;
+            case SUBTITLES -> !r.getLanguages().isEmpty()&&!r.getLanguages().contains("ZHO");
+            case GROUP -> !canonicalGroups(p,r).isEmpty();
+            case SOURCE -> r.getSourceType()!=null;
+            case PACKAGING -> r.getSubtitlePackaging()!=null;
+            case CODEC -> r.getCodec()!=null;
+            case CORRECTION -> r.getCorrection()!=null;
+        };
+    }
+
+    private boolean preferred(Policy p,Dimension dimension,Release r) {
+        int size=switch(dimension) {
+            case RESOLUTION -> p.getResolutions().size();
+            case SUBTITLES -> p.getSubtitles().size();
+            case GROUP -> p.getGroups().size();
+            case SOURCE -> p.getSources().size();
+            case PACKAGING -> p.getPackaging().size();
+            case CODEC -> p.getCodecs().size();
+            case CORRECTION -> -1;
+        };
+        return rank(p,dimension,r).best<size;
     }
 
     private Interval rank(Policy p,Dimension d,Release r) {

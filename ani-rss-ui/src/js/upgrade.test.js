@@ -1,5 +1,9 @@
 import {describe, expect, it} from 'vitest'
-import {defaultPolicy, mappingText, moveDimension, parseMappings, quarterDateRange, mikanSeasonChoices, applyPolicyPreset, applyFansubPreference, applyParameterPreset, parameterPresets, mergeFansubAliases, parameterLabel} from './upgrade.js'
+import {
+    defaultPolicy, mappingText, moveDimension, parseMappings, quarterDateRange, mikanSeasonChoices,
+    applyPolicyPreset, applyFansubPreference, applyParameterPreset, parameterPresets, mergeFansubAliases,
+    parameterLabel, effectiveScopeMode, effectiveActionMode, campaignScopeSummary, libraryLabel, canRetryJob, canCancelJob
+} from './upgrade.js'
 describe('upgrade settings and rule controls', () => {
     it('applies a full preset to a draft while preserving the existing identity and revision', () => {
         const current = {...defaultPolicy(), id: 'saved', revision: 9, name: '我的规则'}
@@ -58,11 +62,28 @@ describe('upgrade settings and rule controls', () => {
     })
     it('exposes all operational defaults without sharing mutable arrays', () => {
         const first = defaultPolicy(), second = defaultPolicy()
-        expect(first.dimensions).toEqual(['SUBTITLES', 'GROUP', 'RESOLUTION'])
+        expect(first.dimensions).toEqual(['SUBTITLES', 'GROUP', 'SOURCE', 'RESOLUTION', 'CORRECTION'])
         expect(first.minimumResolution).toBe(720)
         expect(first.requireChinese).toBe(true)
         expect(first.groups).toEqual([])
         first.groups.push('A')
         expect(second.groups).toEqual([])
+    })
+    it('derives Route A scope/action labels, local library label, and backend-aligned job button guards', () => {
+        expect(effectiveScopeMode({catalogSource: 'MIKAN'})).toBe('QUARTER')
+        expect(effectiveScopeMode({catalogSource: 'DATE'})).toBe('DATE_RANGE')
+        expect(effectiveScopeMode({scopeMode: 'CURRENT_SEASON'})).toBe('CURRENT_SEASON')
+        expect(effectiveActionMode({})).toBe('AUTO_UPGRADE')
+        expect(campaignScopeSummary({scopeMode: 'CURRENT_SEASON', activeYear: 2026, activeSeason: '秋'})).toBe('自动追当季（2026 年秋季）')
+        expect(campaignScopeSummary({scopeMode: 'DATE_RANGE', startDate: '2024-01-01', endDate: '2024-12-31'})).toBe('2024-01-01 至 2024-12-31')
+        expect(libraryLabel('LOCAL')).toBe('本地媒体目录')
+        expect(libraryLabel('UNASSIGNED')).toBe('仅订阅监测')
+        expect(canRetryJob({state: 'NEEDS_REVIEW', retryable: false})).toBe(true)
+        expect(canRetryJob({state: 'PAUSED', retryable: false})).toBe(true)
+        expect(canRetryJob({state: 'COMPLETED', retryable: true})).toBe(false)
+        expect(canCancelJob({state: 'VERIFYING'})).toBe(true)
+        expect(canCancelJob({state: 'READY_TO_COMMIT'})).toBe(true)
+        expect(canCancelJob({state: 'INSTALLING'})).toBe(false)
+        expect(canCancelJob({state: 'CLEANUP_PENDING'})).toBe(false)
     })
 })

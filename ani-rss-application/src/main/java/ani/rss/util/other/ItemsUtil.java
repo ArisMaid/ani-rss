@@ -46,14 +46,36 @@ public class ItemsUtil {
             Element node = (Element) nodes.item(index);
             NodeList titles = node.getElementsByTagName("title");
             NodeList enclosures = node.getElementsByTagName("enclosure");
-            if (titles.getLength() == 0 || enclosures.getLength() == 0) continue;
+            if (titles.getLength() == 0) continue;
             String title = titles.item(0).getTextContent();
-            String enclosure = ((Element) enclosures.item(0)).getAttribute("url");
+            String enclosure = enclosures.getLength() == 0 ? "" : ((Element) enclosures.item(0)).getAttribute("url").strip();
+            NodeList links = node.getElementsByTagName("link");
+            for(int i=0;i<links.getLength();i++) {
+                String link=links.item(i).getTextContent().strip();
+                if(isTorrentLink(link)) enclosure=link;
+            }
+            if(enclosure.isBlank()) {
+                NodeList torrents=node.getElementsByTagName("torrent");
+                if(torrents.getLength()>0) {
+                    Element magnet=XmlUtil.getElement((Element)torrents.item(0),"magneturi");
+                    if(magnet!=null) enclosure=magnet.getTextContent().strip();
+                }
+            }
+            if(enclosure.isBlank()) continue;
             NodeList ids = node.getElementsByTagName("guid");
             String id = ids.getLength() == 0 ? enclosure : ids.item(0).getTextContent();
             result.add(new RawRelease(id,title,enclosure));
         }
         return result;
+    }
+
+    public static boolean isTorrentLink(String value) {
+        try {
+            var uri=java.net.URI.create(value);
+            return ("http".equalsIgnoreCase(uri.getScheme())||"https".equalsIgnoreCase(uri.getScheme()))
+                    &&uri.getHost()!=null&&uri.getUserInfo()==null
+                    &&uri.getPath().toLowerCase(Locale.ROOT).endsWith(".torrent");
+        } catch(IllegalArgumentException e) { return false; }
     }
 
     /**
@@ -289,9 +311,15 @@ public class ItemsUtil {
      * item that the normal feed path would now reject.
      */
     public static boolean isAllowedByDownloadRules(Ani ani, Item item, Config config) {
-        if (ani == null || item == null || config == null) {
-            return false;
-        }
+        return config!=null&&isAllowedByDownloadRules(ani,item,ObjectUtil.defaultIfNull(config.getExclude(),List.of()));
+    }
+
+    public static boolean isAllowedBySubscriptionRules(Ani ani,Item item) {
+        return isAllowedByDownloadRules(ani,item,List.of());
+    }
+
+    private static boolean isAllowedByDownloadRules(Ani ani,Item item,List<String> globalExcludes) {
+        if(ani==null||item==null) return false;
         String title = StrUtil.nullToEmpty(item.getTitle());
         String subgroupName = StrUtil.blankToDefault(item.getSubgroup(), "未知字幕组");
         Function<String, String> applicableRule = rule -> {
@@ -317,7 +345,6 @@ public class ItemsUtil {
             return false;
         }
 
-        List<String> globalExcludes = ObjectUtil.defaultIfNull(config.getExclude(), List.of());
         return !Boolean.TRUE.equals(ani.getGlobalExclude()) || globalExcludes.stream()
                 .map(applicableRule)
                 .filter(StrUtil::isNotBlank)

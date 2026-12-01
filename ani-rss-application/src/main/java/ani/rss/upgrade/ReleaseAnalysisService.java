@@ -9,6 +9,9 @@ import java.util.regex.*;
 public class ReleaseAnalysisService {
     private static final Pattern SEASON_EP=Pattern.compile("(?i)S(\\d{1,3})[ ._-]*E(\\d{1,4}(?:\\.\\d+)?)(?:\\s*[-~–]\\s*(?:E)?(\\d{1,4}))?");
     private static final Pattern EPISODE=Pattern.compile("(?i)(?:[\\[【〖(（]\\s*|\\s-\\s*|\\bEP?\\s*|第)(\\d{1,4}(?:\\.\\d+)?)(?:\\s*[-~–]\\s*(\\d{1,4}))?(?:v[1-9]\\d?)?(?:fin|end)?(?:\\s*[\\]】〗)）集话話]|\\b(?![\\p{L}\\p{N}]))");
+    private static final Pattern ANNOUNCEMENT=Pattern.compile("(?i)(?:\\d{1,2}月新番|新番|TV|WEB|BD|完结|完結|第[一二三四五六七八九十\\d]{1,3}季|\\d{1,2}bit|(?:19|20)\\d{2})");
+    private static final Pattern LEADING_TAG=Pattern.compile("\\G\\s*[\\[【〖]([^\\]】〗]{1,100})[\\]】〗]");
+    private static final Pattern EPISODE_METADATA=Pattern.compile("(?i)[\\[【〖(（]\\s*(?:\\d{1,2}月新番|第\\s*\\d{1,3}\\s*季|\\d{1,2}\\s*bit|(?:19|20)\\d{2})\\s*[\\]】〗)）]");
     public Release parse(String title,String subjectId,String source) {
         Release r=new Release(); r.setTitle(title); r.setSubjectId(subjectId); r.setSource(source);
         String s=title==null?"":title;
@@ -24,7 +27,7 @@ public class ReleaseAnalysisService {
             }
         }
         else {
-            Matcher ep=EPISODE.matcher(s);
+            Matcher ep=EPISODE.matcher(EPISODE_METADATA.matcher(s).replaceAll(" "));
             while(ep.find()) {
                 double first=Double.parseDouble(ep.group(1));
                 boolean year=ep.group().matches("^[\\[【〖(（]\\s*(?:19|20)\\d{2}\\s*[\\]】〗)）]$");
@@ -67,16 +70,19 @@ public class ReleaseAnalysisService {
             Matcher dimensions=Pattern.compile("(?i)(?<!\\d)\\d{3,4}\\s*[x×]\\s*(2160|1080|720|480)(?![A-Za-z0-9])").matcher(s);
             if(dimensions.find()) r.setResolution(Integer.parseInt(dimensions.group(1)));
         }
-        Matcher group=Pattern.compile("^[\\[【〖]([^\\]】〗]{1,100})[\\]】〗]").matcher(s);
-        if(group.find()) {
-            String g=group.group(1);
-            if(!g.matches("(?i).*(?:\\d{3,4}p|CHS|CHT|简|簡|繁|中字).*"))
+        Matcher group=LEADING_TAG.matcher(s);
+        while(group.find()) {
+            String g=group.group(1).strip();
+            if(ANNOUNCEMENT.matcher(g).matches()) continue;
+            if(!g.matches("(?i).*(?:\\d{3,4}p|CHS|CHT|简|簡|繁|中字|中文|\\bBaha(?:mut)?\\b|巴哈).*"))
                 r.getGroups().addAll(FansubNames.split(g));
+            break;
         }
         if(s.matches("(?is).*(?:\\b(?:CHS|SC|GB)\\b|简体|簡體|简日|簡日|简繁|簡繁|繁简|繁簡|简中|簡中|简字|简内|简外).*$")) r.getLanguages().add("CHS");
-        if(s.matches("(?is).*(?:\\b(?:CHT|TC|BIG5)\\b|繁体|繁體|繁日|简繁|簡繁|繁简|繁簡|繁中|繁字|繁内|繁外).*$")) r.getLanguages().add("CHT");
+        if(s.matches("(?is).*(?:\\b(?:CHT|TC|BIG5|Baha|Bahamut)\\b|巴哈(?:姆特)?|繁体|繁體|繁日|简繁|簡繁|繁简|繁簡|繁中|繁字|繁内|繁外).*$")) r.getLanguages().add("CHT");
         if(s.matches("(?is).*(?:\\b(?:JPN|JAP|JP)\\b|简日|簡日|繁日|简日繁|簡日繁|中日|日文字幕).*$")) r.getLanguages().add("JPN");
         if(s.contains("简日繁")||s.contains("簡日繁")||s.contains("简繁日")||s.contains("簡繁日")) r.getLanguages().addAll(List.of("CHS","CHT","JPN"));
+        if(Collections.disjoint(r.getLanguages(),Set.of("CHS","CHT"))&&s.matches("(?is).*(?:中字|中文).*")) r.getLanguages().add("ZHO");
         if(s.matches("(?is).*(?:双语|雙語|同屏|bilingual).*$")) r.setSubtitleLayout("BILINGUAL");
         if(s.matches("(?is).*(?:硬字幕|内嵌|內嵌|hardsub).*$")) r.setSubtitlePackaging("HARD");
         else if(s.matches("(?is).*(?:外挂|外掛|external).*$")) r.setSubtitlePackaging("EXTERNAL");

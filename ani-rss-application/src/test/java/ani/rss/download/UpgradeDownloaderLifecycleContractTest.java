@@ -35,6 +35,7 @@ class UpgradeDownloaderLifecycleContractTest {
     private UpgradeRepository repository;
     private UpgradeDownloadService downloads;
     private Job job;
+    private Target target;
     private Release release;
     private volatile boolean present,finished,rejectStop;
     private volatile String remoteRoot="/staging",lastStop="",listedHash=HASH;
@@ -69,6 +70,7 @@ class UpgradeDownloaderLifecycleContractTest {
         BaseDownload adapter=switch(type) { case "qBittorrent"->new qBittorrent(new DownloadService(),config); case "Transmission"->new Transmission(config); case "Aria2"->new Aria2(config); default->throw new IllegalArgumentException(type); };
         DownloaderClient client=new DownloaderClient(adapter,config); torrents=mockStatic(TorrentUtil.class); torrents.when(TorrentUtil::client).thenReturn(client);
         repository=new UpgradeRepository(); downloads=new UpgradeDownloadService(repository,new LibraryPathMappingService(),new MediaVerificationService(),new ReleaseAnalysisService(),new SpaceReservationService());
+        target=new Target(); target.setOutputRoot(library.toString());
         job=new Job(); job.setId("operation"); job.setTargetId("target"); job.setIdentityKey("target:"+HASH); job.setState(JobState.DOWNLOADING); job.setGeneration(config.getUpgradeModeRevision());
         release=new Release(); release.setInfoHash(HASH); release.setTitle("two-episode-pack"); release.setTorrentUrl("magnet:?xt=urn:btih:"+HASH); release.setExpectedBytes(100);
     }
@@ -86,11 +88,11 @@ class UpgradeDownloaderLifecycleContractTest {
     }
     @ParameterizedTest @ValueSource(strings={"qBittorrent","Transmission","Aria2"})
     void submissionRestartFileListCompletionAndWholeTaskRemovalRetainBothPayloads(String type) throws Exception {
-        configure(type); assertNull(downloads.submit(job,release)); save(); List<Path> files=payload();
+        configure(type); assertNull(downloads.submit(job,target,release)); save(); List<Path> files=payload();
         var transferring=downloads.task(job,release).orElseThrow(); assertFalse(transferring.finished());
         assertEquals(2,transferring.getFilesSupplier().get().size());
         DatabaseManager.reopen(); job=repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow();
-        assertNotNull(downloads.submit(job,release)); assertEquals(1,submissions.get()); assertTrue(new UpgradeOwnershipService().owns(job));
+        assertNotNull(downloads.submit(job,target,release)); assertEquals(1,submissions.get()); assertTrue(new UpgradeOwnershipService().owns(job));
         finished=true; var complete=downloads.task(job,release).orElseThrow(); assertTrue(complete.finished());
         var names=complete.getFilesSupplier().get(); assertTrue(names.stream().anyMatch(name->name.endsWith("one.mkv"))); assertTrue(names.stream().anyMatch(name->name.endsWith("two.mkv")));
         downloads.stopOwned(job); assertNull(job.getRemoteTaskId()); assertFalse(present); assertTrue(downloads.task(job,release).isEmpty());
@@ -98,21 +100,21 @@ class UpgradeDownloaderLifecycleContractTest {
     }
     @ParameterizedTest @ValueSource(strings={"qBittorrent","Transmission","Aria2"})
     void aDisappearedRemoteTaskReconcilesAfterRestartAndCanSubmitAgainWithoutDeletingPayload(String type) throws Exception {
-        configure(type); downloads.submit(job,release); save(); List<Path> files=payload(); present=false;
+        configure(type); downloads.submit(job,target,release); save(); List<Path> files=payload(); present=false;
         DatabaseManager.reopen(); job=repository.get("upgrade_jobs",job.getId(),Job.class).orElseThrow();
         assertTrue(downloads.task(job,release).isEmpty()); downloads.stopOwned(job); assertNull(job.getRemoteTaskId()); assertEquals(0,stopAttempts.get());
-        assertPayload(files); downloads.submit(job,release); assertEquals(2,submissions.get()); assertTrue(present); assertPayload(files);
+        assertPayload(files); downloads.submit(job,target,release); assertEquals(2,submissions.get()); assertTrue(present); assertPayload(files);
     }
     @ParameterizedTest @ValueSource(strings={"qBittorrent","Transmission","Aria2"})
     void failedStopRetainsOwnershipAndPayloadUntilTheNoDeleteRetrySucceeds(String type) throws Exception {
-        configure(type); downloads.submit(job,release); save(); List<Path> files=payload(); finished=true; rejectStop=true;
+        configure(type); downloads.submit(job,target,release); save(); List<Path> files=payload(); finished=true; rejectStop=true;
         assertEquals("OWNED_TRANSFER_STOP_FAILED",assertThrows(IOException.class,()->downloads.stopOwned(job)).getMessage());
         assertNotNull(job.getRemoteTaskId()); assertTrue(new UpgradeOwnershipService().owns(job)); assertTrue(present); assertPayload(files);
         rejectStop=false; downloads.stopOwned(job); assertNull(job.getRemoteTaskId()); assertFalse(present); assertNoFileDeletionRequest(); assertPayload(files);
     }
     @ParameterizedTest @ValueSource(strings={"qBittorrent","Transmission","Aria2"})
     void aReusedTaskIdWithAnotherKnownHashCannotBeAdoptedOrStopped(String type) throws Exception {
-        configure(type); downloads.submit(job,release); List<Path> files=payload();
+        configure(type); downloads.submit(job,target,release); List<Path> files=payload();
         if("Transmission".equals(type)) job.setRemoteTaskId("7"); // Exercise a persisted numeric reference from an older run.
         listedHash="f".repeat(40);
         assertTrue(downloads.task(job,release).isEmpty()); downloads.stopOwned(job);

@@ -66,8 +66,89 @@ class UpgradeSourceContractTest {
         var task=mock(ani.rss.entity.torrent.TorrentsInfo.class); when(task.finished()).thenReturn(true); when(task.getSavePath()).thenReturn(downloads.toString()); when(task.getFilesSupplier()).thenReturn(()->List.of(video.getFileName().toString()));
         var verifier=mock(MediaVerificationService.class); when(verifier.verify(eq(video),any(Release.class),eq(settings))).thenReturn(new MediaVerificationService.Verified(release,Files.size(video),Files.getLastModifiedTime(video).toMillis(),null,MediaVerificationService.sha256(video)));
         var service=new UpgradeDownloadService(new UpgradeRepository(),new LibraryPathMappingService(),verifier,parser,new SpaceReservationService());
-        assertTrue(service.verify(new Job(),target,release,task).get(0).getDestination().contains("S02E10"));
+        var installed=service.verify(new Job(),target,release,task).get(0);
+        assertTrue(installed.getDestination().contains("S02E10"));
+        assertEquals(2,installed.getAttributes().getSeason());
     }
+    @Test void aBatchSkipsUnlistedExtraFilesAndStillRequiresAllDeclaredEpisodes() throws Exception {
+        Path downloads=Files.createDirectory(directory.resolve("batch"));
+        Path normal=Files.writeString(downloads.resolve("Example [01].mkv"),"normal");
+        Path extra=Files.writeString(downloads.resolve("Example [00].mkv"),"extra");
+        var settings=ConfigUtil.CONFIG.getUpgrade();
+        settings.setDownloaderMappings(List.of(new UpgradeSettings.PathMapping(downloads.toString(),downloads.toString())));
+        var parser=new ReleaseAnalysisService();
+        var release=parser.parse("Example [01][1080p][CHS][MKV]","100","TEST");
+        release.setInfoHash("a".repeat(40));
+        var target=new Target(); target.setId("t"); target.setSubjectId("100"); target.setTitle("Example");
+        target.setOutputRoot(directory.toString());
+        var job=new Job(); job.setId("batch-job");
+        var task=mock(ani.rss.entity.torrent.TorrentsInfo.class);
+        when(task.finished()).thenReturn(true);
+        when(task.getSavePath()).thenReturn(downloads.toString());
+        when(task.getFilesSupplier()).thenReturn(()->List.of(extra.getFileName().toString(),normal.getFileName().toString()));
+        var verifier=mock(MediaVerificationService.class);
+        when(verifier.verify(eq(normal),any(Release.class),eq(settings))).thenReturn(
+                new MediaVerificationService.Verified(release,Files.size(normal),Files.getLastModifiedTime(normal).toMillis(),null,MediaVerificationService.sha256(normal)));
+        var repository=new UpgradeRepository();
+        var service=new UpgradeDownloadService(repository,new LibraryPathMappingService(),verifier,parser,new SpaceReservationService());
+        var files=service.verify(job,target,release,task);
+        assertEquals(1,files.size());
+        assertEquals(1,files.get(0).getAttributes().getSeason());
+        assertEquals(1,repository.all("upgrade_events",job.getId(),"BATCH_FILE_SKIPPED",Map.class).size());
+        verify(verifier,never()).verify(eq(extra),any(),any());
+    }
+
+    @Test void rawRssExtractsTorrentLinksAndNestedMagnets() {
+        var entries=ani.rss.util.other.ItemsUtil.parseRaw("""
+                <rss><channel>
+                  <item><title>pack</title><link>https://feed.example/file.TORRENT?token=x</link></item>
+                  <item><title>episode</title><torrent><magneturi>magnet:?xt=urn:btih:abc</magneturi></torrent></item>
+                </channel></rss>
+                """);
+        assertEquals(2,entries.size());
+        assertEquals("https://feed.example/file.TORRENT?token=x",entries.get(0).enclosure());
+        assertEquals("magnet:?xt=urn:btih:abc",entries.get(1).enclosure());
+    }
+
+    @Test void standbyRssBatchSurvivesGlobalFiltersAndMissingHashesResumeAfterTheBudget() {
+        var repository=new UpgradeRepository();
+        var provider=new ReleaseProvider(repository,new ReleaseAnalysisService());
+        var target=new Target(); target.setId("standby"); target.setSubjectId("42"); target.setTitle("Blue Box");
+        String feed="https://feed.example/standby";
+        var subscription=new ani.rss.entity.Ani().setBgmUrl("https://bgm.tv/subject/42").setGlobalExclude(true)
+                .setStandbyRssList(List.of(new ani.rss.entity.StandbyRss().setUrl(feed)));
+        var entries=new StringBuilder("<rss><channel>");
+        for(int i=1;i<=9;i++) entries.append("<item><title>[A] Blue Box [01-02][BD][1080p] 合集</title><link>https://feed.example/")
+                .append(i).append(".torrent</link></item>");
+        String xml=entries.append("</channel></rss>").toString();
+        target.getVerifiedRssUrls().add(feed);
+        ConfigUtil.CONFIG.setExclude(List.of("合集","720[Pp]"));
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        ani.rss.util.other.AniUtil.ANI_LIST.add(subscription);
+        try(var http=mockStatic(UpgradeHttp.class)) {
+            http.when(()->UpgradeHttp.resourceUrl(feed)).thenReturn(feed);
+            http.when(()->UpgradeHttp.string(any(),eq("releaseId"))).thenCallRealMethod();
+            http.when(()->UpgradeHttp.getText(feed)).thenReturn(xml);
+            for(int i=1;i<=9;i++) {
+                int marker=i;
+                String url="https://feed.example/"+i+".torrent";
+                http.when(()->UpgradeHttp.getTorrent(url)).thenAnswer(invocation->{
+                    calls.incrementAndGet();
+                    return ("d4:infod6:lengthi12e4:name5:"+marker+".mkv6:pieces20:12345678901234567890ee")
+                            .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+                });
+            }
+            provider.rss(target);
+            assertEquals(8,calls.get());
+            assertEquals(8,repository.all("upgrade_releases",target.getId(),null,Release.class).stream().filter(r->r.getInfoHash()!=null).count());
+            provider.rss(target);
+            assertEquals(9,calls.get());
+            assertEquals(9,repository.all("upgrade_releases",target.getId(),null,Release.class).size());
+            assertEquals(9,repository.all("upgrade_releases",target.getId(),null,Release.class).stream()
+                    .filter(r->r.getInfoHash()!=null&&Set.of("1","2").equals(r.getEpisodes())).count());
+        } finally { ani.rss.util.other.AniUtil.ANI_LIST.remove(subscription); }
+    }
+
     @Test void rssFailureIsAuditableAndOnlySuccessfulReadsReceiveTheShortCache() {
         var repository=new UpgradeRepository(); var provider=new ReleaseProvider(repository,new ReleaseAnalysisService());
         Target target=new Target(); target.setId("rss-target"); target.setSubjectId("100"); String url="https://mikan.example/RSS/Bangumi?bangumiId=1"; target.getRssUrls().add(url);
@@ -118,8 +199,8 @@ class UpgradeSourceContractTest {
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             http.when(()->UpgradeHttp.get(anyString(),anyMap())).thenReturn(JsonParser.parseString("{\"resources\":[{\"id\":1,\"title\":\"[SweetSub&LoliHouse] Example - 01 [1080p][CHS][MKV]\",\"fansub\":{\"name\":\"LoliHouse\"}}]}").getAsJsonObject());
             assertFalse(provider.scanStep(target));
-            http.when(()->UpgradeHttp.execute(any(),anyMap(),any())).thenReturn(JsonParser.parseString("{\"resources\":[]}").getAsJsonObject());
             assertTrue(provider.scanStep(target));
+            http.verify(()->UpgradeHttp.get("https://api.animes.garden/resources?pageSize=100&duplicate=false&page=1&include=Example",Map.of()));
             Release release=repository.all("upgrade_releases","joint",null,Release.class).get(0);
             assertEquals(Set.of("SweetSub","LoliHouse"),release.getGroups());
         }
@@ -145,7 +226,9 @@ class UpgradeSourceContractTest {
         Target target=new Target(); target.setId("t"); target.setSubjectId("100"); target.setTitle("Example");
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             http.when(()->UpgradeHttp.get(anyString(),anyMap())).thenAnswer(inv->{
-                String url=inv.getArgument(0); int page=Integer.parseInt(url.replaceAll(".*[?&]page=(\\d+).*","$1"));
+                String url=inv.getArgument(0);
+                if(url.contains("&include=Example")) return JsonParser.parseString("{\"resources\":[]}").getAsJsonObject();
+                int page=Integer.parseInt(url.replaceAll(".*[?&]page=(\\d+).*","$1"));
                 JsonArray items=new JsonArray(); int count=page<3?100:37;
                 for(int i=0;i<count;i++) { int n=(page-1)*100+i; JsonObject item=new JsonObject(); item.addProperty("id",n); item.addProperty("title","[Group] Example - 01 [1080p][CHS][MKV]"); item.addProperty("infoHash",String.format("%040x",n+1)); item.addProperty("magnet","magnet:?xt=urn:btih:"+String.format("%040x",n+1)); items.add(item); }
                 JsonObject result=new JsonObject(); result.add("resources",items); return result;

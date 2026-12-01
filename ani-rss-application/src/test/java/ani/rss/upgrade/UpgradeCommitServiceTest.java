@@ -100,6 +100,8 @@ class UpgradeCommitServiceTest {
             filesystem.when(()->Files.newOutputStream(partial,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)).thenAnswer(invocation->
                     new java.io.FilterOutputStream((java.io.OutputStream)invocation.callRealMethod()) {
                         @Override public void write(byte[] bytes,int offset,int length) throws java.io.IOException {
+                            assertFalse(UpgradeFileCoordinator.LOCK.isHeldByCurrentThread());
+                            assertFalse(new ChapterCommitLockService().list(job.getId()).isEmpty());
                             out.write(bytes,offset,Math.min(7,length)); throw new java.io.IOException("copy interrupted");
                         }
                     });

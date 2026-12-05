@@ -364,6 +364,7 @@ public class ConfigService {
         if (candidate.getUpgrade() != null) {
             var next = candidate.getUpgrade();
             var old = previous.getUpgrade() == null ? new ani.rss.upgrade.UpgradeSettings() : previous.getUpgrade();
+            next.setDefaultPolicyInitialized(old.isDefaultPolicyInitialized());
             if (next.isClearEmbyKey()) next.setEmbyApiKey("");
             else if (StrUtil.isBlank(next.getEmbyApiKey())) next.setEmbyApiKey(old.getEmbyApiKey());
             ani.rss.upgrade.AiConnectionDraft.from(next).applyTo(next, old);

@@ -2,11 +2,12 @@ import {describe, expect, it} from 'vitest'
 import {
     defaultPolicy, mappingText, moveDimension, parseMappings, quarterDateRange, mikanSeasonChoices,
     applyPolicyPreset, applyFansubPreference, applyParameterPreset, parameterPresets, mergeFansubAliases,
-    parameterLabel, effectiveScopeMode, effectiveActionMode, campaignScopeSummary, libraryLabel, canRetryJob, canCancelJob
+    parameterLabel, effectiveScopeMode, effectiveActionMode, campaignScopeSummary, libraryLabel, canRetryJob, canCancelJob,
+    bytesToGb, gbToBytes, mappingRowsToText, textToMappingRows, objectToPairs, pairsToObject, targetStatusGroup, policySummaryText
 } from './upgrade.js'
 describe('upgrade settings and rule controls', () => {
     it('applies a full preset to a draft while preserving the existing identity and revision', () => {
-        const current = {...defaultPolicy(), id: 'saved', revision: 9, name: '我的规则'}
+        const current = {...defaultPolicy(), id: 'saved', revision: 9, name: '我的规则', minimumResolution: 720}
         const preset = {policy: {...defaultPolicy(), name: '预设', minimumResolution: 1080, requiredLanguages: ['CHS']}}
         const result = applyPolicyPreset(current, preset)
         expect(result).toMatchObject({id: 'saved', revision: 9, name: '我的规则', minimumResolution: 1080, requiredLanguages: ['CHS']})
@@ -63,11 +64,29 @@ describe('upgrade settings and rule controls', () => {
     it('exposes all operational defaults without sharing mutable arrays', () => {
         const first = defaultPolicy(), second = defaultPolicy()
         expect(first.dimensions).toEqual(['SUBTITLES', 'GROUP', 'SOURCE', 'RESOLUTION', 'CORRECTION'])
-        expect(first.minimumResolution).toBe(720)
+        expect(first.minimumResolution).toBe(1080)
         expect(first.requireChinese).toBe(true)
         expect(first.groups).toEqual([])
+        expect(first.groupTiers).toEqual([])
         first.groups.push('A')
         expect(second.groups).toEqual([])
+    })
+    it('supports tiered fansub preferences, GB conversion, visual mappings, status grouping and policy summaries', () => {
+        const tiered = applyFansubPreference(defaultPolicy(), [
+            {name: '桜都字幕组', aliases: ['桜都'], category: '精校追更'},
+            {name: 'ANi', aliases: [], category: '极速追更'},
+            {name: 'VCB-Studio', aliases: ['VCB'], category: 'BD收藏'}
+        ], true)
+        expect(tiered.groupTiers).toEqual([['桜都字幕组'], ['ANi'], ['VCB-Studio']])
+        expect(tiered.groupAliases['桜都']).toBe('桜都字幕组')
+        expect(bytesToGb(gbToBytes(2.5))).toBe(2.5)
+        expect(mappingRowsToText(textToMappingRows('/a => D:\\A\n/b => D:\\B'))).toBe('/a => D:\\A\n/b => D:\\B')
+        expect(pairsToObject(objectToPairs({'2:1': '13'}))).toEqual({'2:1': '13'})
+        expect(targetStatusGroup({excluded: true})).toBe('EXCLUDED')
+        expect(targetStatusGroup({yieldedSubscriptionId: 's1'})).toBe('YIELDED')
+        expect(targetStatusGroup({state: 'NEEDS_REVIEW'})).toBe('ATTENTION')
+        expect(policySummaryText(tiered)).toContain('≥1080p')
+        expect(policySummaryText(tiered)).toContain('3 梯队字幕组')
     })
     it('derives Route A scope/action labels, local library label, and backend-aligned job button guards', () => {
         expect(effectiveScopeMode({catalogSource: 'MIKAN'})).toBe('QUARTER')

@@ -78,7 +78,7 @@ class UpgradeLocalAcceptanceTest {
             MediaVerificationService.run(List.of("ffmpeg","-v","error","-nostdin","-f","lavfi","-i","color=c=black:s=1280x720:r=5","-i",subtitle.toString(),"-t","6","-map","0:v","-map","1:s","-c:v","libx264","-threads","1","-c:s","srt","-metadata:s:s:0","language=chi","-metadata:s:s:0","title=简体中文",old.toString()),30,100000);
             Path unrelated=Files.writeString(library.resolve("episode-11.keep"),"unrelated episode must remain"); String unrelatedSha=MediaVerificationService.sha256(unrelated);
             var repository=new UpgradeRepository(); var analysis=new ReleaseAnalysisService(); var paths=new LibraryPathMappingService(); var space=new SpaceReservationService();
-            var policy=QualityPolicyPresets.catalog().presets().get(0).policy(); policy.setId("policy"); repository.save("upgrade_policies","policy",null,null,"ACTIVE",1,policy);
+            var policy=FansubPresetTest.legacyPreferred(); policy.setId("policy"); repository.save("upgrade_policies","policy",null,null,"ACTIVE",1,policy);
             Target target=new Target(); target.setId("target"); target.setSubjectId("511177"); target.setTitle("Local acceptance"); target.setType("TV"); target.setSeason(1); target.setLibraryId("isolated"); target.setPremiereDate("2026-07-01"); target.setOutputRoot(library.toString());
             repository.save("upgrade_targets","target","isolated","511177:isolated","MONITORING",1,target);
             Campaign campaign=new Campaign(); campaign.setId("campaign"); campaign.setLibraryId("isolated"); campaign.setPolicyId("policy"); campaign.setStartDate("2026-07-01"); campaign.setEndDate("2026-09-30"); repository.save("upgrade_campaigns","campaign",null,null,"ENABLED",1,campaign);

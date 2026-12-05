@@ -11,6 +11,7 @@ public class UpgradeSettings implements java.io.Serializable {
     private String mediaSourceMode = LOCAL_LIBRARY_ID;
     private boolean autoCleanStaging = true;
     private String defaultPolicyId;
+    private boolean defaultPolicyInitialized = false;
     private boolean notifications;
     private String embyUrl = "";
     private String embyApiKey = "";

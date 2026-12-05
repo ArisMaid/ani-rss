@@ -134,8 +134,12 @@ public final class UpgradeModels {
         private Set<String> languages = new TreeSet<>();
         private String subtitleLayout;
         private String subtitlePackaging;
+        private String subtitleFormat;
         private String sourceType;
         private String codec;
+        private String bitDepth;
+        private String hdr;
+        private String audioCodec;
         private String container;
         private Integer correction;
         private List<String> files = new ArrayList<>();

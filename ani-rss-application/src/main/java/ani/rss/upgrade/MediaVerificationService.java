@@ -33,7 +33,7 @@ public class MediaVerificationService {
         String json=run(List.of(s.getFfprobe(),"-v","error","-show_streams","-show_format","-of","json",path.toString()),remaining(deadline),1_048_576);
         JsonObject probe=JsonParser.parseString(json).getAsJsonObject();
         Release actual=GsonStatic.fromJson(GsonStatic.toJson(declared),Release.class);
-        boolean video=false;
+        boolean video=false, audio=false;
         for(JsonElement element:UpgradeHttp.array(probe,"streams")) {
             JsonObject stream=element.getAsJsonObject(); String type=UpgradeHttp.string(stream,"codec_type");
             if("video".equals(type)&&!video) {
@@ -43,6 +43,19 @@ public class MediaVerificationService {
                 dimensions.setVerificationLevel("OBSERVED"); actual.getEvidence().add(dimensions);
                 String codec=UpgradeHttp.string(stream,"codec_name");
                 actual.setCodec("h264".equals(codec)?"AVC":"hevc".equals(codec)?"HEVC":"av1".equals(codec)?"AV1":codec);
+                String pixelFormat=Objects.toString(UpgradeHttp.string(stream,"pix_fmt"),"");
+                String rawBits=UpgradeHttp.string(stream,"bits_per_raw_sample");
+                if("10".equals(rawBits)||pixelFormat.endsWith("10le")||pixelFormat.endsWith("10be")) actual.setBitDepth("10BIT");
+                else if("8".equals(rawBits)) actual.setBitDepth("8BIT");
+            } else if("audio".equals(type)&&!audio) {
+                audio=true;
+                actual.setAudioCodec(switch(Objects.toString(UpgradeHttp.string(stream,"codec_name"),"")) {
+                    case "flac" -> "FLAC";
+                    case "opus" -> "OPUS";
+                    case "aac" -> "AAC";
+                    case "ac3","eac3" -> "AC3";
+                    default -> null;
+                });
             }
         }
         embeddedSubtitles(path,probe,actual,s,deadline);
@@ -66,6 +79,7 @@ public class MediaVerificationService {
         if(before.size()!=after.size()||!before.lastModifiedTime().equals(after.lastModifiedTime())||!Objects.equals(before.fileKey(),after.fileKey()))
             throw new IOException("MEDIA_CHANGED_DURING_VERIFICATION");
         remaining(deadline);
+        actual.setExpectedBytes(after.size());
         return new Verified(actual,after.size(),after.lastModifiedTime().toMillis(),Objects.toString(after.fileKey(),null),sha);
     }
     private static void embeddedSubtitles(Path path,JsonObject probe,Release actual,UpgradeSettings settings,long deadline) throws IOException {
@@ -75,6 +89,12 @@ public class MediaVerificationService {
         subtitleStreams.sort(Comparator.comparingInt(MediaVerificationService::subtitlePriority));
         for(JsonObject stream:subtitleStreams) {
             streams++;
+            if(streams==1) actual.setSubtitleFormat(switch(Objects.toString(UpgradeHttp.string(stream,"codec_name"),"")) {
+                case "ass","ssa" -> "ASS";
+                case "subrip","srt","webvtt" -> "SRT";
+                case "hdmv_pgs_subtitle" -> "PGS";
+                default -> null;
+            });
             Release track=new Release(); JsonObject tags=stream.has("tags")?stream.getAsJsonObject("tags"):new JsonObject();
             JsonObject normalized=new JsonObject(); normalized.addProperty("Language",UpgradeHttp.string(tags,"language")); normalized.addProperty("Title",UpgradeHttp.string(tags,"title"));
             EmbyLibraryIndexService.mergeSubtitle(track,normalized);

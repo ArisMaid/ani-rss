@@ -58,6 +58,41 @@ class UpgradeCampaignServiceTest {
         Campaign value=draft(policy); value.setId(id); value.setPriority(priority); value.setCreatedAt(created); save(value); return value;
     }
     private void save(Campaign value) { repository.save("upgrade_campaigns",value.getId(),null,null,value.isEnabled()?"ENABLED":"PAUSED",value.getRevision(),value); }
+
+    @Test void firstPolicyPageSeedsOneDefaultAndPersistsItAcrossDatabaseReopen() throws Exception {
+        for(var policy:service.listPolicies())
+            repository.save("upgrade_policies",policy.getId(),null,null,"DELETED",policy.getRevision(),policy);
+        assertTrue(service.listPolicies().isEmpty());
+        var controller=new UpgradeController(repository,null,service,null,null,null,null,null,null,null,null);
+        var first=controller.policies();
+        assertEquals(1,first.size());
+        assertEquals("当季追更 · 均衡默认",first.get(0).getName());
+        assertEquals(first.get(0).getId(),ConfigUtil.snapshot().getUpgrade().getDefaultPolicyId());
+        var saved=ani.rss.commons.GsonStatic.fromJson(java.nio.file.Files.readString(
+                directory.resolve("config").resolve(ConfigUtil.FILE_NAME)),Config.class).getUpgrade();
+        assertTrue(saved.isDefaultPolicyInitialized());
+        assertEquals(first.get(0).getId(),saved.getDefaultPolicyId());
+        DatabaseManager.reopen();
+        assertEquals(first,controller.policies());
+
+        // Recover when a restart separates the database insert from the config write.
+        ConfigUtil.CONFIG.getUpgrade().setDefaultPolicyInitialized(false);
+        ConfigUtil.CONFIG.getUpgrade().setDefaultPolicyId(null);
+        assertEquals(first,controller.policies());
+        assertEquals(first.get(0).getId(),ConfigUtil.snapshot().getUpgrade().getDefaultPolicyId());
+
+        ConfigUtil.CONFIG.getUpgrade().setDefaultPolicyId(null);
+        service.deletePolicy(first.get(0).getId(),first.get(0).getRevision());
+        assertTrue(controller.policies().isEmpty());
+    }
+
+    @Test void initializationLeavesExistingPoliciesAndGlobalSelectionInPlace() {
+        var originalPolicies=service.listPolicies();
+        service.ensureDefaultPolicyInitialized();
+        assertTrue(ConfigUtil.snapshot().getUpgrade().isDefaultPolicyInitialized());
+        assertEquals("global",ConfigUtil.snapshot().getUpgrade().getDefaultPolicyId());
+        assertEquals(originalPolicies,service.listPolicies());
+    }
     @Test void anUnspecifiedTaskRuleUsesTheCurrentSavedGlobalRuleAfterRestart() {
         Campaign saved=service.saveCampaign(null,draft("  ")); assertNull(saved.getPolicyId());
         DatabaseManager.reopen(); assertEquals("global",service.effectivePolicy(target).getId()); assertEquals(saved.getId(),target.getCampaignId()); assertTrue(service.eligible(target));

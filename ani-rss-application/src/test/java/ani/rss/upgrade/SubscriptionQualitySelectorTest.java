@@ -64,7 +64,7 @@ class SubscriptionQualitySelectorTest {
         return new Item().setTitle("["+group+"] Example - "+(int)episode+" ["+resolution+"p]["+language+"]").setEpisode(episode).setInfoHash(hash).setSubgroup("自动优选");
     }
     @Test void selectsAllQualifyingEpisodesWithPerEpisodeFallbackAndOnePreferredVersion() {
-        var policy=QualityPolicyPresets.catalog().presets().get(0).policy(); var ani=new Ani().setId("subscription").setSeason(1).setBgmUrl("https://bgm.tv/subject/100");
+        var policy=FansubPresetTest.legacyPreferred(); var ani=new Ani().setId("subscription").setSeason(1).setBgmUrl("https://bgm.tv/subject/100");
         List<Item> items=List.of(item("LoliHouse",1080,"CHS",1,"a"),item("桜都",2160,"CHS",1,"b"),item("绿茶",1080,"CHS",1,"c"),item("桜都",720,"CHS",2,"d"),item("绿茶",1080,"CHT",2,"e"),item("Other",1080,"CHS",2,"f"),item("北宇治",1080,"CHS",3,"g"));
         List<Item> selected=SubscriptionQualitySelector.select(ani,items,policy);
         assertEquals(List.of("c","f","g"),selected.stream().map(Item::getInfoHash).toList());

@@ -340,6 +340,17 @@ public class ConfigUtil {
         }
     }
 
+    public static void finishDefaultUpgradePolicyInitialization(String defaultPolicyId) {
+        synchronized (SYNC_LOCK) {
+            Config candidate=snapshot();
+            var settings=candidate.getUpgrade();
+            if (settings.isDefaultPolicyInitialized()) return;
+            if (defaultPolicyId!=null) settings.setDefaultPolicyId(defaultPolicyId);
+            settings.setDefaultPolicyInitialized(true);
+            STORE.commit(candidate);
+        }
+    }
+
     public static void switchUpgradeMode(ani.rss.upgrade.UpgradeMode mode, long expectedRevision) {
         synchronized (SYNC_LOCK) {
             Config candidate = snapshot();

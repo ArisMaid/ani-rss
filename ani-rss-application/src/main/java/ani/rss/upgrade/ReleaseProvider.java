@@ -233,6 +233,7 @@ public class ReleaseProvider {
                 if(r.getSubtitleLayout()==null) r.setSubtitleLayout(parsed.getSubtitleLayout());
                 if(r.getSourceType()==null) r.setSourceType(parsed.getSourceType());
                 if(r.getCodec()==null) r.setCodec(parsed.getCodec());
+                fillQualityAttributes(r,parsed);
                 if(parsed.getCorrection()!=null&&(r.getCorrection()==null||parsed.getCorrection()>r.getCorrection())) r.setCorrection(parsed.getCorrection());
             }
             if(r.getInfoHash()==null) r.setInfoHash(ReleaseAnalysisService.canonicalHash(r.getTorrentUrl()));
@@ -259,12 +260,14 @@ public class ReleaseProvider {
             String before=ani.rss.commons.GsonStatic.toJson(existing);
             for(Evidence evidence:r.getEvidence()) if(!existing.getEvidence().contains(evidence)) existing.getEvidence().add(evidence);
             if(existing.getTorrentUrl()==null) existing.setTorrentUrl(r.getTorrentUrl());
+            if(existing.getExpectedBytes()<=0) existing.setExpectedBytes(r.getExpectedBytes());
             if(existing.getProviderId()==null&&Objects.equals(existing.getSource(),r.getSource())) { existing.setProvider(r.getProvider()); existing.setProviderId(r.getProviderId()); }
             if(!protectedFields) {
                 if(existing.getEpisodes().isEmpty()) existing.setEpisodes(new TreeSet<>(r.getEpisodes()));
                 if(existing.getResolution()==null) existing.setResolution(r.getResolution());
                 if(existing.getLanguages().isEmpty()) existing.setLanguages(new TreeSet<>(r.getLanguages()));
                 if(existing.getGroups().isEmpty()) existing.setGroups(new TreeSet<>(r.getGroups()));
+                fillQualityAttributes(existing,r);
             }
             if(!before.equals(ani.rss.commons.GsonStatic.toJson(existing))) existing.setRevision(Math.max(existing.getRevision(),r.getRevision())+1);
             r=existing;
@@ -278,5 +281,12 @@ public class ReleaseProvider {
         repository.save("upgrade_releases",r.getId(),r.getTargetId(),key,r.getState(),r.getRevision(),r);
         repository.save("upgrade_release_sources",sourceKey,r.getId(),sourceKey,"FOUND",1,Map.of("releaseId",r.getId(),"source",source,"id",Objects.toString(sourceId,""),"publishedAt",r.getPublishedAt(),"publisher",Objects.toString(r.getPublisher(),""),"provider",Objects.toString(r.getProvider(),"")));
         return r;
+    }
+
+    private static void fillQualityAttributes(Release release,Release evidence) {
+        if(release.getSubtitleFormat()==null) release.setSubtitleFormat(evidence.getSubtitleFormat());
+        if(release.getBitDepth()==null) release.setBitDepth(evidence.getBitDepth());
+        if(release.getHdr()==null) release.setHdr(evidence.getHdr());
+        if(release.getAudioCodec()==null) release.setAudioCodec(evidence.getAudioCodec());
     }
 }

@@ -46,6 +46,36 @@ class ReleaseAnalysisServiceTest {
         assertEquals(Set.of("ANi"),parse("[10月新番][完结][TV][ANi] Example [04]").getGroups());
     }
 
+    @Test void recognizesUnderscoredLanguagesWithoutConfusingDualScriptsWithBilingualLayout() {
+        for(String tag:List.of("CHS_JPN","SC_JP","CHS&JPN","JAP/GB","簡日")) {
+            var r=parse("Example [01]["+tag+"]");
+            assertEquals(Set.of("CHS","JPN"),r.getLanguages(),tag);
+            assertEquals("BILINGUAL",r.getSubtitleLayout(),tag);
+        }
+        assertEquals(Set.of("CHT"),parse("Example [01][BIG5_MP4]").getLanguages());
+        var dualScript=parse("Example [01][CHS-CHT]");
+        assertEquals(Set.of("CHS","CHT"),dualScript.getLanguages());
+        assertNull(dualScript.getSubtitleLayout());
+        assertNull(parse("Example [01][CHS][JPN]").getSubtitleLayout());
+        assertTrue(parse("Example [01][xCHS123]").getLanguages().isEmpty());
+    }
+
+    @Test void skipsNonGroupTagsAndNormalizesTechnicalAttributes() {
+        var r=parse("[2026][新番][Bahamut][WEB-DL][1080p][CHS_JPN][简繁][桜都字幕组] Example [04][SoftSub_ASS_HEVC_Main10_HDR10+_E-AC-3][MKV]");
+        assertEquals(Set.of("桜都字幕组"),r.getGroups());
+        assertEquals("WEB",r.getSourceType());
+        assertEquals("ASS",r.getSubtitleFormat());
+        assertEquals("HEVC",r.getCodec());
+        assertEquals("10BIT",r.getBitDepth());
+        assertEquals("HDR10+",r.getHdr());
+        assertEquals("AC3",r.getAudioCodec());
+        Map.of("Tokyo-MX","TV","Netflix","WEB","DVD","DVD","BDMV","BD","Remux","BD","B-Global","WEB")
+                .forEach((tag,source)->assertEquals(source,parse("Example [01]["+tag+"]").getSourceType(),tag));
+        assertEquals("DV",parse("Example [Dolby_Vision HDR10+]").getHdr());
+        assertEquals("SRT",parse("Example [VTT]").getSubtitleFormat());
+        assertEquals("PGS",parse("Example [SUP]").getSubtitleFormat());
+    }
+
     @Test void prefersRankedEvidenceToUnknownAndComparesPastTwoUnknowns() {
         var policy=new QualityPolicyEngine.Policy();
         policy.setGroups(List.of("ANi"));

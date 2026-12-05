@@ -11,6 +11,7 @@ import java.util.*;
 
 @Service
 public class UpgradeCampaignService {
+    private static final String INITIAL_POLICY_ID="default:seasonal-balanced";
     private final UpgradeRepository repository;
     private final QualityPolicyEngine policies;
     private final MikanQuarterCatalog mikan;
@@ -20,6 +21,30 @@ public class UpgradeCampaignService {
     public List<ani.rss.entity.Mikan.Season> mikanSeasons() { return mikan.seasons(); }
     public String exclusionSubject(String mikanId) { return mikan.exclusionSubject(mikanId); }
     public List<MikanCatalogEntry> mikanPreview(int year,String season) { return mikan.preview(year,season); }
+    public List<QualityPolicyEngine.Policy> listPolicies() {
+        return repository.list("upgrade_policies",null,"ACTIVE",0,200,QualityPolicyEngine.Policy.class);
+    }
+
+    public synchronized void ensureDefaultPolicyInitialized() {
+        var settings=ConfigUtil.snapshot().getUpgrade();
+        if(settings.isDefaultPolicyInitialized()) return;
+        var active=listPolicies();
+        String defaultId=null;
+        if(active.isEmpty()) {
+            var policy=QualityPolicyPresets.catalog().presets().stream()
+                    .filter(p->"seasonal-balanced".equals(p.id())).findFirst().orElseThrow().policy();
+            // A stable ID lets a retry finish saving configuration if the DB write already succeeded.
+            policy.setId(INITIAL_POLICY_ID);
+            policies.validate(policy);
+            repository.save("upgrade_policies",policy.getId(),null,null,"ACTIVE",policy.getRevision(),policy);
+            defaultId=policy.getId();
+        } else if(active.stream().anyMatch(p->INITIAL_POLICY_ID.equals(p.getId()))
+                && active.stream().noneMatch(p->p.getId().equals(settings.getDefaultPolicyId()))) {
+            defaultId=INITIAL_POLICY_ID;
+        }
+        ConfigUtil.finishDefaultUpgradePolicyInitialization(defaultId);
+    }
+
     public synchronized QualityPolicyEngine.Policy savePolicy(String id,QualityPolicyEngine.Policy policy) {
         policies.validate(policy);
         if(id==null) { id=UUID.randomUUID().toString(); policy.setRevision(1); }

@@ -55,7 +55,9 @@ class UpgradeSourceContractTest {
         var service=new UpgradeDownloadService(new UpgradeRepository(),new LibraryPathMappingService(),verification,new ReleaseAnalysisService(),new SpaceReservationService());
         Release actual=service.verify(new Job(),target,release,task).stream().filter(f->"VIDEO".equals(f.getKind())).findFirst().orElseThrow().getAttributes();
         assertEquals(Set.of("CHT"),actual.getLanguages()); assertEquals(1080,actual.getResolution());
-        assertEquals(QualityPolicyEngine.Verdict.REJECTED,new QualityPolicyEngine().evaluate(QualityPolicyPresets.catalog().presets().get(0).policy(),actual,null).verdict());
+        var requiresSimplified=new QualityPolicyEngine.Policy();
+        requiresSimplified.setRequiredLanguages(Set.of("CHS"));
+        assertEquals(QualityPolicyEngine.Verdict.REJECTED,new QualityPolicyEngine().evaluate(requiresSimplified,actual,null).verdict());
     }
     @Test void verifiedSecondSeasonCannotBeRenamedAsSeasonOneWhenTargetSeasonIsUnset() throws Exception {
         Path downloads=Files.createDirectory(directory.resolve("downloads")),library=Files.createDirectory(directory.resolve("library"));

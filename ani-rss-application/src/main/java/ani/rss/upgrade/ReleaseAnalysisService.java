@@ -9,9 +9,54 @@ import java.util.regex.*;
 public class ReleaseAnalysisService {
     private static final Pattern SEASON_EP=Pattern.compile("(?i)S(\\d{1,3})[ ._-]*E(\\d{1,4}(?:\\.\\d+)?)(?:\\s*[-~–]\\s*(?:E)?(\\d{1,4}))?");
     private static final Pattern EPISODE=Pattern.compile("(?i)(?:[\\[【〖(（]\\s*|\\s-\\s*|\\bEP?\\s*|第)(\\d{1,4}(?:\\.\\d+)?)(?:\\s*[-~–]\\s*(\\d{1,4}))?(?:v[1-9]\\d?)?(?:fin|end)?(?:\\s*[\\]】〗)）集话話]|\\b(?![\\p{L}\\p{N}]))");
-    private static final Pattern ANNOUNCEMENT=Pattern.compile("(?i)(?:\\d{1,2}月新番|新番|TV|WEB|BD|完结|完結|第[一二三四五六七八九十\\d]{1,3}季|\\d{1,2}bit|(?:19|20)\\d{2})");
+    private static final String BD="BDMV|REMUX|BDRIP|BLURAY|BLU-RAY|BD";
+    private static final String WEB="WEB(?:RIP|[ ._-]?DL)?|Baha(?:mut)?|B-?Global|Bilibili|Crunchyroll|Netflix|AMZN|巴哈(?:姆特)?";
+    private static final String TV="TVRIP|HDTV|AT-?X|Tokyo[ ._-]?MX|BS11";
+    private static final String DVD="DVD(?:RIP)?";
+    private static final String SIMPLIFIED="CHS|SC|GB";
+    private static final String TRADITIONAL="CHT|TC|BIG5";
+    private static final String JAPANESE="JPN|JAP|JP";
+    private static final String CHINESE=SIMPLIFIED+"|"+TRADITIONAL;
+    private static final String BILINGUAL_CN="[简簡]繁日|[简簡]日繁|[简簡]日|繁日";
+    private static final String LANGUAGE_SEPARATOR="\\s*[+&_/\\-]\\s*";
+    private static final String TAG_TOKEN=BD+"|"+WEB+"|"+TV+"|"+DVD+"|"+CHINESE+"|"+JAPANESE
+            +"|"+BILINGUAL_CN+"|\\d{1,2}月新番|新番|TV|完[结結]|第[一二三四五六七八九十\\d]{1,3}季"
+            +"|(?:19|20)\\d{2}年?|\\d{3,4}[pi]|\\d{3,4}[x×]\\d{3,4}|4K|\\d{1,2}[- ]?bit"
+            +"|[简簡]繁|繁[简簡]|[简簡繁](?:[体體中字内內外]|字幕)?|中[字文]|MKV|MP4|HEVC|AVC|AV1|AAC|FLAC|ASS|SRT|PGS";
+    private static final Pattern METADATA_TAG=Pattern.compile("(?i)(?:"+TAG_TOKEN+")(?:[\\s+&_/\\-]+(?:"+TAG_TOKEN+"))*");
+    private static final Pattern CHS=Pattern.compile(token(SIMPLIFIED)+"|简体|簡體|简日|簡日|简繁|簡繁|繁简|繁簡|简中|簡中|简字|简内|简外");
+    private static final Pattern CHT=Pattern.compile(token(TRADITIONAL+"|Baha(?:mut)?")+"|巴哈(?:姆特)?|繁体|繁體|繁日|简繁|簡繁|繁简|繁簡|繁中|繁字|繁内|繁外");
+    private static final Pattern JPN=Pattern.compile(token(JAPANESE)+"|"+BILINGUAL_CN+"|中日|日文字幕");
+    private static final Pattern BILINGUAL=Pattern.compile(token("(?:"+CHINESE+")"+LANGUAGE_SEPARATOR+"(?:"+JAPANESE+")|(?:"+JAPANESE+")"+LANGUAGE_SEPARATOR+"(?:"+CHINESE+")")
+            +"|"+BILINGUAL_CN+"|双语|雙語|同屏|bilingual");
+    private static final Pattern BD_SOURCE=Pattern.compile(token(BD));
+    private static final Pattern WEB_SOURCE=Pattern.compile(token(WEB));
+    private static final Pattern TV_SOURCE=Pattern.compile(token(TV));
+    private static final Pattern DVD_SOURCE=Pattern.compile(token(DVD));
+    private static final Pattern ASS=Pattern.compile(token("ASS|SSA"));
+    private static final Pattern SRT=Pattern.compile(token("SRT|VTT"));
+    private static final Pattern PGS=Pattern.compile(token("PGS|SUP"));
+    private static final Pattern TEN_BIT=Pattern.compile(token("10[- ]?bit|Hi10P|Ma10p|Main10|YUV420P10"));
+    private static final Pattern EIGHT_BIT=Pattern.compile(token("8[- ]?bit|Hi8P"));
+    private static final Pattern DV=Pattern.compile(token("Dolby[ ._-]?Vision|DoVi|DV"));
+    private static final Pattern HDR10_PLUS=Pattern.compile(token("HDR10\\+"));
+    private static final Pattern HDR10=Pattern.compile(token("HDR10|HDR"));
+    private static final Pattern SDR=Pattern.compile(token("SDR"));
+    private static final Pattern FLAC=Pattern.compile(token("FLAC"));
+    private static final Pattern OPUS=Pattern.compile(token("OPUS"));
+    private static final Pattern AAC=Pattern.compile(token("AAC"));
+    private static final Pattern AC3=Pattern.compile(token("E-?AC-?3|DDP|DD\\+|AC-?3|DD5\\.1"));
+    private static final Pattern HEVC=Pattern.compile(token("HEVC|H[ .]?265|X265"));
+    private static final Pattern AVC=Pattern.compile(token("AVC|H[ .]?264|X264"));
+    private static final Pattern AV1=Pattern.compile(token("AV1"));
+    private static final Pattern CONTAINER=Pattern.compile("(?i)(?:[.\\[_]|\\s)(mkv|mp4|avi|webm|ts)(?=[\\]_/]|\\s|$)");
     private static final Pattern LEADING_TAG=Pattern.compile("\\G\\s*[\\[【〖]([^\\]】〗]{1,100})[\\]】〗]");
     private static final Pattern EPISODE_METADATA=Pattern.compile("(?i)[\\[【〖(（]\\s*(?:\\d{1,2}月新番|第\\s*\\d{1,3}\\s*季|\\d{1,2}\\s*bit|(?:19|20)\\d{2})\\s*[\\]】〗)）]");
+
+    private static String token(String alternatives) {
+        return "(?i)(?<![A-Za-z0-9])(?:"+alternatives+")(?![A-Za-z0-9])";
+    }
+
     public Release parse(String title,String subjectId,String source) {
         Release r=new Release(); r.setTitle(title); r.setSubjectId(subjectId); r.setSource(source);
         String s=title==null?"":title;
@@ -73,27 +118,40 @@ public class ReleaseAnalysisService {
         Matcher group=LEADING_TAG.matcher(s);
         while(group.find()) {
             String g=group.group(1).strip();
-            if(ANNOUNCEMENT.matcher(g).matches()) continue;
-            if(!g.matches("(?i).*(?:\\d{3,4}p|CHS|CHT|简|簡|繁|中字|中文|\\bBaha(?:mut)?\\b|巴哈).*"))
-                r.getGroups().addAll(FansubNames.split(g));
+            if(g.isEmpty()||METADATA_TAG.matcher(g).matches()) continue;
+            r.getGroups().addAll(FansubNames.split(g));
             break;
         }
-        if(s.matches("(?is).*(?:\\b(?:CHS|SC|GB)\\b|简体|簡體|简日|簡日|简繁|簡繁|繁简|繁簡|简中|簡中|简字|简内|简外).*$")) r.getLanguages().add("CHS");
-        if(s.matches("(?is).*(?:\\b(?:CHT|TC|BIG5|Baha|Bahamut)\\b|巴哈(?:姆特)?|繁体|繁體|繁日|简繁|簡繁|繁简|繁簡|繁中|繁字|繁内|繁外).*$")) r.getLanguages().add("CHT");
-        if(s.matches("(?is).*(?:\\b(?:JPN|JAP|JP)\\b|简日|簡日|繁日|简日繁|簡日繁|中日|日文字幕).*$")) r.getLanguages().add("JPN");
+        if(CHS.matcher(s).find()) r.getLanguages().add("CHS");
+        if(CHT.matcher(s).find()) r.getLanguages().add("CHT");
+        if(JPN.matcher(s).find()) r.getLanguages().add("JPN");
         if(s.contains("简日繁")||s.contains("簡日繁")||s.contains("简繁日")||s.contains("簡繁日")) r.getLanguages().addAll(List.of("CHS","CHT","JPN"));
         if(Collections.disjoint(r.getLanguages(),Set.of("CHS","CHT"))&&s.matches("(?is).*(?:中字|中文).*")) r.getLanguages().add("ZHO");
-        if(s.matches("(?is).*(?:双语|雙語|同屏|bilingual).*$")) r.setSubtitleLayout("BILINGUAL");
+        if(BILINGUAL.matcher(s).find()) r.setSubtitleLayout("BILINGUAL");
         if(s.matches("(?is).*(?:硬字幕|内嵌|內嵌|hardsub).*$")) r.setSubtitlePackaging("HARD");
         else if(s.matches("(?is).*(?:外挂|外掛|external).*$")) r.setSubtitlePackaging("EXTERNAL");
         else if(s.matches("(?is).*(?:内封|內封|softsub).*$")) r.setSubtitlePackaging("SOFT");
-        if(s.matches("(?is).*\\b(?:HEVC|H[ .]?265|X265)\\b.*")) r.setCodec("HEVC");
-        else if(s.matches("(?is).*\\b(?:AVC|H[ .]?264|X264)\\b.*")) r.setCodec("AVC");
-        else if(s.matches("(?is).*\\bAV1\\b.*")) r.setCodec("AV1");
-        if(s.matches("(?is).*\\b(?:BD|BDRIP|BLURAY|BLU-RAY)\\b.*")) r.setSourceType("BD");
-        else if(s.matches("(?is).*\\bWEB(?:RIP|DL|-DL)?\\b.*")) r.setSourceType("WEB");
-        else if(s.matches("(?is).*\\bDVD(?:RIP)?\\b.*")) r.setSourceType("DVD");
-        Matcher format=Pattern.compile("(?i)(?:\\.|\\[|\\s)(mkv|mp4|avi|webm|ts)(?:\\]|\\s|$)").matcher(s);
+        if(HEVC.matcher(s).find()) r.setCodec("HEVC");
+        else if(AVC.matcher(s).find()) r.setCodec("AVC");
+        else if(AV1.matcher(s).find()) r.setCodec("AV1");
+        if(BD_SOURCE.matcher(s).find()) r.setSourceType("BD");
+        else if(WEB_SOURCE.matcher(s).find()) r.setSourceType("WEB");
+        else if(TV_SOURCE.matcher(s).find()) r.setSourceType("TV");
+        else if(DVD_SOURCE.matcher(s).find()) r.setSourceType("DVD");
+        if(ASS.matcher(s).find()) r.setSubtitleFormat("ASS");
+        else if(SRT.matcher(s).find()) r.setSubtitleFormat("SRT");
+        else if(PGS.matcher(s).find()) r.setSubtitleFormat("PGS");
+        if(TEN_BIT.matcher(s).find()) r.setBitDepth("10BIT");
+        else if(EIGHT_BIT.matcher(s).find()) r.setBitDepth("8BIT");
+        if(DV.matcher(s).find()) r.setHdr("DV");
+        else if(HDR10_PLUS.matcher(s).find()) r.setHdr("HDR10+");
+        else if(HDR10.matcher(s).find()) r.setHdr("HDR10");
+        else if(SDR.matcher(s).find()) r.setHdr("SDR");
+        if(FLAC.matcher(s).find()) r.setAudioCodec("FLAC");
+        else if(OPUS.matcher(s).find()) r.setAudioCodec("OPUS");
+        else if(AAC.matcher(s).find()) r.setAudioCodec("AAC");
+        else if(AC3.matcher(s).find()) r.setAudioCodec("AC3");
+        Matcher format=CONTAINER.matcher(s);
         if(format.find()) r.setContainer(format.group(1).toLowerCase(Locale.ROOT));
         Matcher revision=Pattern.compile("(?i)(?:\\b|(?<=\\d))v([1-9]\\d?)\\b").matcher(s);
         r.setCorrection(revision.find()?Integer.parseInt(revision.group(1)):s.contains("修正")||s.contains("修复")?2:1);

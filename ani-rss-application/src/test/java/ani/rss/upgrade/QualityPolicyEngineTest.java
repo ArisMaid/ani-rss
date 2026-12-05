@@ -12,6 +12,95 @@ class QualityPolicyEngineTest {
         Release r=parser.parse("["+group+"] Example - 01 ["+resolution+"p]["+subtitles+"][MKV]","100","fixture");
         assertEquals(Set.of("1"),r.getEpisodes()); return r;
     }
+    @Test void topQualityRequiresEveryOrderedDimensionAndKnownHardConditions() {
+        var p=new QualityPolicyEngine.Policy();
+        p.setDimensions(List.of(QualityPolicyEngine.Dimension.CORRECTION,QualityPolicyEngine.Dimension.GROUP,
+                QualityPolicyEngine.Dimension.RESOLUTION,QualityPolicyEngine.Dimension.SOURCE,QualityPolicyEngine.Dimension.HDR));
+        p.setGroupTiers(List.of(List.of("Blocked"),List.of("A","B")));
+        p.setBlockedGroups(Set.of("Blocked","B"));
+        p.setMinimumResolution(1080);
+        p.setResolutions(List.of(720,1080,2160));
+        Release version=release("A",2160,"CHS");
+        version.setSourceType("BD"); version.setHdr("DV");
+        assertFalse(engine.atTopQuality(p,version));
+        version.setResolution(1080); version.setHdr(null);
+        assertFalse(engine.atTopQuality(p,version));
+        version.setHdr("DV");
+        assertTrue(engine.atTopQuality(p,version));
+        version.setContainer(null);
+        assertFalse(engine.atTopQuality(p,version));
+    }
+
+    @Test void equalTierFallsThroughAndLegacyGroupOrderingStillApplies() {
+        var p=new QualityPolicyEngine.Policy();
+        p.setDimensions(List.of(QualityPolicyEngine.Dimension.GROUP,QualityPolicyEngine.Dimension.RESOLUTION));
+        p.setGroups(List.of("A","B","C"));
+        p.setGroupTiers(List.of(List.of("A","B"),List.of("C")));
+        p.setGroupAliases(Map.of("AliasB","B"));
+        assertEquals("SAME_QUALITY",engine.evaluate(p,release("A",1080,"CHS"),release("AliasB",1080,"CHS")).reasonCode());
+        assertEquals("RESOLUTION",engine.evaluate(p,release("AliasB",2160,"CHS"),release("A",1080,"CHS")).decisiveField());
+        assertEquals("GROUP",engine.evaluate(p,release("A & C",1080,"CHS"),release("C",2160,"CHS")).decisiveField());
+        p.setGroupTiers(null);
+        assertEquals("GROUP",engine.evaluate(p,release("A",1080,"CHS"),release("B",2160,"CHS")).decisiveField());
+    }
+
+    @Test void newMediaDimensionsParticipateOnlyWhenEnabled() {
+        var p=new QualityPolicyEngine.Policy();
+        var next=parser.parse("[A] Example [01][1080p][CHS][MKV][ASS][10BIT][HDR10+][FLAC]","100","fixture");
+        var old=parser.parse("[A] Example [01][1080p][CHS][MKV][SRT][8BIT][HDR10][AAC]","100","fixture");
+        assertEquals("SAME_QUALITY",engine.evaluate(p,next,old).reasonCode());
+        for(var dimension:List.of(QualityPolicyEngine.Dimension.SUBTITLE_FORMAT,QualityPolicyEngine.Dimension.BIT_DEPTH,
+                QualityPolicyEngine.Dimension.HDR,QualityPolicyEngine.Dimension.AUDIO)) {
+            p.setDimensions(List.of(dimension));
+            var decision=engine.evaluate(p,next,old);
+            assertEquals(QualityPolicyEngine.Verdict.UPGRADE,decision.verdict());
+            assertEquals(dimension.name(),decision.decisiveField());
+        }
+    }
+
+    @Test void keywordsEpisodeSizeAndBatchPreferencesAffectDecisions() {
+        var p=new QualityPolicyEngine.Policy();
+        var batch=parser.parse("[A] Example S01E01-02 [1080p][CHS][MKV]","100","fixture");
+        var single=release("A",1080,"CHS");
+        p.setIncludeKeywords(List.of("another title","/eX.mple/"));
+        p.setExcludeKeywords(List.of("machine translated"));
+        p.setMinEpisodeSizeMb(400);
+        p.setMaxEpisodeSizeMb(500);
+        batch.setExpectedBytes(1000L*1024*1024);
+        assertEquals(QualityPolicyEngine.Verdict.UPGRADE,engine.evaluate(p,batch,null).verdict());
+        batch.setExpectedBytes(1000L*1024*1024+1);
+        assertEquals(QualityPolicyEngine.Verdict.REJECTED,engine.evaluate(p,batch,null).verdict());
+        batch.setExpectedBytes(0);
+        p.setBatchPreference("PREFER_BATCH");
+        assertEquals("batchPreference",engine.evaluate(p,batch,single).decisiveField());
+        p.setBatchPreference("PREFER_SINGLE");
+        assertEquals(QualityPolicyEngine.Verdict.NOT_BETTER,engine.evaluate(p,batch,single).verdict());
+        p.setBatchPreference("SINGLE_ONLY");
+        assertEquals(QualityPolicyEngine.Verdict.REJECTED,engine.evaluate(p,batch,null).verdict());
+        single.setTitle(single.getTitle()+" MACHINE TRANSLATED");
+        assertEquals(QualityPolicyEngine.Verdict.REJECTED,engine.evaluate(p,single,null).verdict());
+        p.setExcludeKeywords(List.of());
+        p.setIncludeKeywords(List.of("another title"));
+        assertEquals(QualityPolicyEngine.Verdict.REJECTED,engine.evaluate(p,single,null).verdict());
+    }
+
+    @Test void validatesNewInputsAndLoadsLegacyJsonDefaults() {
+        var p=ani.rss.commons.GsonStatic.fromJson("{\"name\":\"旧规则\"}",QualityPolicyEngine.Policy.class);
+        assertTrue(p.getGroupTiers().isEmpty());
+        assertEquals(List.of("ASS","SRT","PGS"),p.getSubtitleFormats());
+        assertEquals("ANY",p.getBatchPreference());
+        engine.validate(p);
+        p.setGroupTiers(List.of(List.of(" ")));
+        assertThrows(IllegalArgumentException.class,()->engine.validate(p));
+        p.setGroupTiers(List.of());
+        p.setIncludeKeywords(List.of("/[/"));
+        assertThrows(IllegalArgumentException.class,()->engine.validate(p));
+        p.setIncludeKeywords(List.of());
+        p.setMaxEpisodeSizeMb(100);
+        p.setMinEpisodeSizeMb(101);
+        assertThrows(IllegalArgumentException.class,()->engine.validate(p));
+        assertNull(ani.rss.commons.GsonStatic.fromJson("{}",Release.class).getBitDepth());
+    }
     @Test void honorsLexicographicPriorityAndHardFloor() {
         var p=new QualityPolicyEngine.Policy(); p.setGroups(List.of("A","B"));
         var decision=engine.evaluate(p,release("A",1080,"CHS"),release("B",2160,"CHS"));

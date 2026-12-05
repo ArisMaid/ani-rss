@@ -1,17 +1,21 @@
 package ani.rss.controller.v2;
 
 import ani.rss.annotation.Auth;
+import ani.rss.commons.GsonStatic;
 import ani.rss.exception.ApiProblemException;
 import ani.rss.upgrade.*;
 import ani.rss.upgrade.UpgradeModels.*;
 import ani.rss.util.other.ConfigUtil;
+import com.google.gson.Gson;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
 
 @RestController
 @RequestMapping("/v2/upgrade")
 public class UpgradeController {
+    private static final Gson SIMULATION_JSON=GsonStatic.GSON.newBuilder().serializeNulls().create();
     private final UpgradeRepository repository;
     private final UpgradeModeService modes;
     private final UpgradeCampaignService campaigns;
@@ -31,6 +35,7 @@ public class UpgradeController {
         this.repository=repository; this.modes=modes; this.campaigns=campaigns; this.engine=engine; this.scheduler=scheduler; this.commits=commits; this.emby=emby; this.ai=ai; this.media=media; this.local=local; this.inventory=inventory;
     }
     @Auth @GetMapping("/status") public Map<String,Object> status() {
+        campaigns.ensureDefaultPolicyInitialized();
         var settings=ConfigUtil.snapshot().getUpgrade();
         if(dependencyAt<System.currentTimeMillis()-30000) {
             dependencies=Map.of("ffprobe",media.available(settings.getFfprobe()),"ffmpeg",media.available(settings.getFfmpeg())); dependencyAt=System.currentTimeMillis();
@@ -43,11 +48,100 @@ public class UpgradeController {
     }
     public record ModeRequest(UpgradeMode mode,long expectedRevision) {}
     @Auth @PutMapping("/mode") public UpgradeModeService.ModeView mode(@RequestBody ModeRequest request) { return modes.switchMode(request.mode(),request.expectedRevision()); }
-    @Auth @GetMapping("/policies") public List<QualityPolicyEngine.Policy> policies() { return repository.list("upgrade_policies",null,"ACTIVE",0,200,QualityPolicyEngine.Policy.class); }
+    @Auth @GetMapping("/policies") public List<QualityPolicyEngine.Policy> policies() {
+        campaigns.ensureDefaultPolicyInitialized();
+        return campaigns.listPolicies();
+    }
     @Auth @GetMapping("/policy-presets") public QualityPolicyPresets.Catalog policyPresets() { return QualityPolicyPresets.catalog(); }
     @Auth @PostMapping("/policies") public QualityPolicyEngine.Policy createPolicy(@RequestBody QualityPolicyEngine.Policy p) { return campaigns.savePolicy(null,p); }
     @Auth @PutMapping("/policies/{id}") public QualityPolicyEngine.Policy updatePolicy(@PathVariable String id,@RequestBody QualityPolicyEngine.Policy p) { return campaigns.savePolicy(id,p); }
     @Auth @DeleteMapping("/policies/{id}") @ResponseStatus(HttpStatus.NO_CONTENT) public void deletePolicy(@PathVariable String id,@RequestParam long expectedRevision) { campaigns.deletePolicy(id,expectedRevision); }
+
+    public record SimulationRequest(QualityPolicyEngine.Policy policy,String existingTitle,List<String> candidateTitles) {
+        public SimulationRequest {
+            policy=copyPolicy(policy);
+            candidateTitles=candidateTitles==null?null:Collections.unmodifiableList(new ArrayList<>(candidateTitles));
+        }
+        @Override public QualityPolicyEngine.Policy policy() { return copyPolicy(policy); }
+
+        private static QualityPolicyEngine.Policy copyPolicy(QualityPolicyEngine.Policy policy) {
+            return SIMULATION_JSON.fromJson(SIMULATION_JSON.toJsonTree(policy),QualityPolicyEngine.Policy.class);
+        }
+    }
+    private record ParsedTitle(Set<String> groups,Integer resolution,Set<String> languages,String subtitleLayout,
+                               String subtitlePackaging,String subtitleFormat,String sourceType,String codec,String bitDepth,
+                               String hdr,String audioCodec,String container,Integer correction,Integer season,Set<String> episodes,
+                               String chapterType) {
+        static ParsedTitle from(Release r) {
+            return new ParsedTitle(new TreeSet<>(r.getGroups()),r.getResolution(),new TreeSet<>(r.getLanguages()),r.getSubtitleLayout(),
+                    r.getSubtitlePackaging(),r.getSubtitleFormat(),r.getSourceType(),r.getCodec(),r.getBitDepth(),r.getHdr(),
+                    r.getAudioCodec(),r.getContainer(),r.getCorrection(),r.getSeason(),new TreeSet<>(r.getEpisodes()),r.getChapterType());
+        }
+    }
+    private record Sample(Release release,ParsedTitle parsed,boolean episodeAssumed) {}
+    private record ExistingSample(String title,ParsedTitle parsed) {}
+    private record SimulatedResult(int index,String title,boolean episodeAssumed,ParsedTitle parsed,
+                                   QualityPolicyEngine.Verdict verdict,String reasonCode,String decisiveField,
+                                   List<String> explanation,Integer rank) {}
+    private record SimulationResponse(ExistingSample existing,int winnerIndex,List<SimulatedResult> results) {}
+
+    @Auth @PostMapping(value="/policies/simulate",produces=MediaType.APPLICATION_JSON_VALUE)
+    public String simulate(@RequestBody SimulationRequest request) {
+        var policy=request.policy();
+        engine.validate(policy);
+        var titles=request.candidateTitles();
+        if(titles==null||titles.isEmpty()||titles.size()>20||titles.stream().anyMatch(t->t==null||t.isBlank()||t.length()>500))
+            throw new IllegalArgumentException("请输入 1 至 20 条候选标题，每条最多 500 字符");
+        String existingTitle=request.existingTitle();
+        if(existingTitle!=null&&existingTitle.length()>500)
+            throw new IllegalArgumentException("已有版本标题最多 500 字符");
+
+        var parser=new ReleaseAnalysisService();
+        Sample existing=existingTitle==null||existingTitle.isBlank()?null:parseSample(parser,existingTitle);
+        Release baseline=existing==null?null:existing.release();
+        var samples=titles.stream().map(title->parseSample(parser,title)).toList();
+        var decisions=samples.stream().map(sample->engine.evaluateSimulation(policy,sample.release(),baseline)).toList();
+        List<Integer> upgrades=new ArrayList<>();
+        for(int i=0;i<decisions.size();i++)
+            if(decisions.get(i).verdict()==QualityPolicyEngine.Verdict.UPGRADE) upgrades.add(i);
+        Integer[] ranks=rankUpgrades(policy,samples,upgrades);
+        List<SimulatedResult> results=new ArrayList<>();
+        for(int i=0;i<samples.size();i++) {
+            var sample=samples.get(i);
+            var decision=decisions.get(i);
+            results.add(new SimulatedResult(i,titles.get(i),sample.episodeAssumed(),sample.parsed(),decision.verdict(),
+                    decision.reasonCode(),decision.decisiveField(),decision.explanation(),ranks[i]));
+        }
+        var existingResult=existing==null?null:new ExistingSample(existingTitle,existing.parsed());
+        return SIMULATION_JSON.toJson(new SimulationResponse(existingResult,upgrades.isEmpty()?-1:upgrades.get(0),results));
+    }
+
+    private static Sample parseSample(ReleaseAnalysisService parser,String title) {
+        Release release=parser.parse(title,"sim","SIMULATION");
+        ParsedTitle parsed=ParsedTitle.from(release);
+        boolean assumed=release.getEpisodes().isEmpty();
+        if(assumed) release.getEpisodes().add("1");
+        return new Sample(release,parsed,assumed);
+    }
+
+    private Integer[] rankUpgrades(QualityPolicyEngine.Policy policy,List<Sample> samples,List<Integer> upgrades) {
+        // Pairwise losses keep ambiguous evidence out of a Comparator contract. Ties follow input order.
+        int[] losses=new int[samples.size()];
+        for(int i=0;i<upgrades.size();i++) {
+            int a=upgrades.get(i);
+            for(int j=i+1;j<upgrades.size();j++) {
+                int b=upgrades.get(j);
+                Release first=samples.get(a).release(), second=samples.get(b).release();
+                if(engine.evaluateSimulation(policy,first,second).verdict()==QualityPolicyEngine.Verdict.UPGRADE) losses[b]++;
+                else if(engine.evaluateSimulation(policy,second,first).verdict()==QualityPolicyEngine.Verdict.UPGRADE) losses[a]++;
+            }
+        }
+        upgrades.sort(Comparator.comparingInt(index->losses[index]));
+        Integer[] ranks=new Integer[samples.size()];
+        for(int i=0;i<upgrades.size();i++) ranks[upgrades.get(i)]=i+1;
+        return ranks;
+    }
+
     public record Preview(Release candidate,Release current) {
         public Preview { candidate=UpgradeModels.snapshot(candidate,Release.class); current=UpgradeModels.snapshot(current,Release.class); }
         @Override public Release candidate() { return UpgradeModels.snapshot(candidate,Release.class); }

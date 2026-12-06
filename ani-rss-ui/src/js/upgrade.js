@@ -16,8 +16,7 @@ export const coreDimensions = ['SUBTITLES', 'GROUP', 'SOURCE', 'RESOLUTION', 'PA
 export const advancedDimensions = ['BIT_DEPTH', 'HDR', 'AUDIO']
 
 export const scopeModeLabels = {
-    CURRENT_SEASON: '自动追当季',
-    QUARTER: '指定年份与季度',
+    QUARTER: '指定季度',
     DATE_RANGE: '自定义时间段'
 }
 
@@ -109,25 +108,86 @@ export function statusTagType(state) {
 }
 
 export function effectiveScopeMode(campaign) {
-    if (campaign?.scopeMode) return campaign.scopeMode
-    return campaign?.catalogSource === 'MIKAN' ? 'QUARTER' : 'DATE_RANGE'
+    if (campaign?.scopeMode === 'DATE_RANGE') return 'DATE_RANGE'
+    if (campaign?.scopeMode === 'QUARTER') return 'QUARTER'
+    return campaign?.catalogSource === 'DATE' ? 'DATE_RANGE' : 'QUARTER'
 }
 
 export function effectiveActionMode(campaign) {
     return campaign?.actionMode || 'AUTO_UPGRADE'
 }
 
+const seasonOrder = ['冬', '春', '夏', '秋']
+
+export function quarterKey(q) {
+    return q?.year && q?.season ? `${q.year}:${q.season}` : ''
+}
+
+export function parseQuarterKey(key) {
+    const [y, season] = String(key || '').split(':')
+    const year = Number(y)
+    if (!Number.isInteger(year) || !seasonLabels[season]) return null
+    return { year, season }
+}
+
+export function effectiveQuarters(campaign) {
+    const raw = Array.isArray(campaign?.mikanQuarters) && campaign.mikanQuarters.length
+        ? campaign.mikanQuarters
+        : (campaign?.mikanYear && campaign?.mikanSeason ? [{ year: campaign.mikanYear, season: campaign.mikanSeason }] : [])
+    const seen = new Set()
+    const list = []
+    for (const item of raw) {
+        const key = quarterKey(item)
+        if (!key || seen.has(key) || !seasonLabels[item.season]) continue
+        seen.add(key)
+        list.push({ year: Number(item.year), season: item.season })
+    }
+    return list.sort((a, b) => b.year - a.year || seasonOrder.indexOf(b.season) - seasonOrder.indexOf(a.season))
+}
+
+export function quartersSignature(quarters) {
+    return effectiveQuarters({ mikanQuarters: quarters }).map(quarterKey).join(',')
+}
+
+export function quartersDateRange(quarters) {
+    const list = effectiveQuarters({ mikanQuarters: quarters })
+    let minStart = null, maxEnd = null
+    for (const q of list) {
+        const r = quarterDateRange(q.year, q.season)
+        if (!r) continue
+        if (!minStart || r.startDate < minStart) minStart = r.startDate
+        if (!maxEnd || r.endDate > maxEnd) maxEnd = r.endDate
+    }
+    return minStart && maxEnd ? { startDate: minStart, endDate: maxEnd } : null
+}
+
+export function mikanQuarterOptions(seasons) {
+    const seen = new Set()
+    const list = []
+    for (const s of seasons || []) {
+        if (!s?.year || !seasonLabels[s.season]) continue
+        const key = `${s.year}:${s.season}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        list.push({
+            key,
+            year: s.year,
+            season: s.season,
+            current: Boolean(s.select || s.current),
+            label: `${s.year} 年 · ${seasonLabels[s.season]}${s.select || s.current ? '（当季）' : ''}`
+        })
+    }
+    return list.sort((a, b) => b.year - a.year || seasonOrder.indexOf(b.season) - seasonOrder.indexOf(a.season))
+}
+
 export function campaignScopeSummary(campaign) {
     const mode = effectiveScopeMode(campaign)
-    if (mode === 'CURRENT_SEASON') {
-        return campaign?.activeYear && campaign?.activeSeason
-            ? `自动追当季（${campaign.activeYear} 年${campaign.activeSeason}季）`
-            : '自动追当季'
-    }
     if (mode === 'QUARTER') {
-        return campaign?.mikanYear && campaign?.mikanSeason
-            ? `${campaign.mikanYear} 年 · ${campaign.mikanSeason}季`
-            : '指定季度'
+        const list = effectiveQuarters(campaign)
+        if (!list.length) return '指定季度'
+        if (list.length === 1) return `${list[0].year} 年 · ${list[0].season}季`
+        const head = list.slice(0, 3).map(q => `${q.year}${q.season}`).join('、')
+        return list.length > 3 ? `${head} 等 ${list.length} 季` : head
     }
     return campaign?.startDate && campaign?.endDate
         ? `${campaign.startDate} 至 ${campaign.endDate}`

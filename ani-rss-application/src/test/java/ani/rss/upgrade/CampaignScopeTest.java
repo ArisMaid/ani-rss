@@ -7,6 +7,7 @@ import ani.rss.persistence.DatabaseManager;
 import ani.rss.service.MikanService;
 import ani.rss.service.TaskCoordinator;
 import ani.rss.upgrade.UpgradeModels.*;
+import ani.rss.upgrade.UpgradeModels.Campaign.QuarterSelection;
 import ani.rss.util.other.ConfigUtil;
 import cn.hutool.core.bean.BeanUtil;
 import com.google.gson.JsonObject;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class CurrentSeasonCampaignTest {
+class CampaignScopeTest {
     @TempDir Path directory;
     private String previousConfig;
     private Config original;
@@ -68,29 +69,49 @@ class CurrentSeasonCampaignTest {
         if(previousConfig==null) System.clearProperty("CONFIG"); else System.setProperty("CONFIG",previousConfig);
     }
 
-    @Test void currentSeasonRollsForwardWithoutLosingEarlierBindingsOrRequiringRss() {
-        Campaign campaign=campaign("CURRENT_SEASON",null);
-        assertEquals("AUTO_UPGRADE",campaign.effectiveActionMode());
-        assertNull(campaign.getMikanYear());
-        when(source.catalog(any())).thenReturn(directory("夏",1));
+    @Test void multiQuarterScanMergesEntriesAndKeepsTheFirstOccurrence() {
+        when(source.catalog(any())).thenAnswer(call -> {
+            Mikan.Season selection=call.getArgument(0);
+            return switch (Objects.toString(selection.getSeason(),"")) {
+                case "秋" -> directory("秋",2,3);
+                case "春" -> directory("春",1,2,4);
+                default -> directory("秋");
+            };
+        });
+        Campaign campaign=campaign("QUARTER",null);
+        campaign.setMikanQuarters(List.of(new QuarterSelection(2024,"春"),new QuarterSelection(2024,"秋")));
+        Campaign saved=campaigns.saveCampaign(campaign.getId(),campaign);
         try(var http=mockStatic(UpgradeHttp.class,CALLS_REAL_METHODS)) {
             stubTitle(http,1,"2019-01-01");
-            assertTrue(subjects.scanStep(campaign));
-            assertEquals("夏",campaign.getActiveSeason());
-            assertEquals("2024-07-01",campaign.getStartDate());
+            stubTitle(http,2,"2024-09-29");
+            stubTitle(http,3,"2024-04-02");
+            stubTitle(http,4,"2024-04-03");
+            assertFalse(subjects.scanStep(saved));
+            Cursor snapshot=repository.get("upgrade_scan_cursors","mikan-catalog:"+saved.getId(),Cursor.class).orElseThrow();
+            assertEquals(List.of("2","3","1","4"),snapshot.getMikanEntries().stream().map(MikanCatalogEntry::getMikanId).toList());
+            assertEquals("秋 Show 2",snapshot.getMikanEntries().get(0).getTitle());
+            assertEquals(3,snapshot.getOffset());
+            assertTrue(subjects.scanStep(saved));
             Target previous=repository.identity("upgrade_targets","101:LOCAL",Target.class).orElseThrow();
             assertTrue(previous.getRssUrls().isEmpty());
             assertTrue(campaigns.eligible(previous));
-            when(source.catalog(any())).thenReturn(directory("秋",2,3));
-            stubTitle(http,2,"2024-09-29");
-            stubTitle(http,3,"2024-04-02");
-            assertTrue(subjects.scanStep(campaign));
-            assertEquals("秋",repository.get("upgrade_campaigns",campaign.getId(),Campaign.class).orElseThrow().getActiveSeason());
-            assertTrue(campaigns.eligible(previous));
-            assertTrue(campaigns.eligible(repository.identity("upgrade_targets","102:LOCAL",Target.class).orElseThrow()));
-            assertTrue(campaigns.eligible(repository.identity("upgrade_targets","103:LOCAL",Target.class).orElseThrow()));
+            assertEquals(4,repository.all("upgrade_targets",null,null,Target.class).size());
+            http.verify(()->UpgradeHttp.getText("https://mikanani.me/Home/Bangumi/2"),times(1));
             http.verify(()->UpgradeHttp.post(anyString(),anyMap(),any()),never());
         }
+    }
+
+    @Test void currentSeasonIsRejectedOnSaveButReadsAsQuarter() {
+        Campaign legacy=new Campaign();
+        legacy.setId("legacy");
+        legacy.setName("旧任务");
+        legacy.setScopeMode("CURRENT_SEASON");
+        legacy.setCatalogSource("MIKAN");
+        assertEquals("QUARTER",legacy.effectiveScopeMode());
+        assertEquals("目录范围无效",assertThrows(IllegalArgumentException.class,()->campaigns.saveCampaign(null,legacy)).getMessage());
+        assertThrows(IllegalArgumentException.class,()->subjects.scanStep(legacy));
+        assertTrue(repository.get("upgrade_scan_cursors","mikan-catalog:legacy",Cursor.class).isEmpty());
+        verifyNoInteractions(source);
     }
 
     @Test void fixedQuarterTrustsEarlyAndCrossSeasonMembershipAndCanExcludeWithoutSubjectLookup() {
@@ -221,7 +242,7 @@ class CurrentSeasonCampaignTest {
     }
 
     private static Mikan directory(String season,int... ids) {
-        List<MikanInfo> entries=Arrays.stream(ids).mapToObj(id->new MikanInfo().setTitle("Show "+id).setUrl("https://mikanani.me/Home/Bangumi/"+id)).toList();
+        List<MikanInfo> entries=Arrays.stream(ids).mapToObj(id->new MikanInfo().setTitle(season+" Show "+id).setUrl("https://mikanani.me/Home/Bangumi/"+id)).toList();
         return new Mikan().setSeasons(List.of(new Mikan.Season().setYear(2024).setSeason("春"),
                 new Mikan.Season().setYear(2024).setSeason(season).setSelect(true)))
                 .setWeeks(List.of(new Mikan.Week().setItems(entries).setWeekLabel("TV")));

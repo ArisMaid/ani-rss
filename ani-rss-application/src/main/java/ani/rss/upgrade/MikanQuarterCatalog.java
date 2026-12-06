@@ -3,6 +3,7 @@ package ani.rss.upgrade;
 import ani.rss.entity.Mikan;
 import ani.rss.service.MikanService;
 import ani.rss.upgrade.UpgradeModels.*;
+import ani.rss.upgrade.UpgradeModels.Campaign.QuarterSelection;
 import ani.rss.util.other.ConfigUtil;
 import org.jsoup.Jsoup;
 import org.springframework.stereotype.Service;
@@ -26,27 +27,43 @@ public class MikanQuarterCatalog {
         return available;
     }
     public static void normalize(Campaign campaign) {
-        if(!"MIKAN".equals(campaign.getCatalogSource())) {
-            if(campaign.getCatalogSource()!=null&&!"DATE".equals(campaign.getCatalogSource())) throw new IllegalArgumentException("目录来源无效");
-            campaign.setMikanYear(null); campaign.setMikanSeason(null); return;
+        if ("DATE_RANGE".equals(campaign.effectiveScopeMode())) {
+            campaign.setMikanQuarters(new ArrayList<>());
+            campaign.setMikanYear(null);
+            campaign.setMikanSeason(null);
+            return;
         }
-        if(campaign.getMikanYear()==null||campaign.getMikanYear()<1900||campaign.getMikanYear()>2200) throw new IllegalArgumentException("请选择有效年份");
-        dates(campaign,quarterStart(campaign.getMikanYear(),campaign.getMikanSeason()));
+        List<QuarterSelection> selection = campaign.effectiveQuarters();
+        if (selection.isEmpty() || selection.size() > 24) throw new IllegalArgumentException("请选择 1 至 24 个季度");
+        NavigableMap<LocalDate, QuarterSelection> quarters = new TreeMap<>(Comparator.reverseOrder());
+        for (QuarterSelection quarter : selection) {
+            if (quarter == null || quarter.getYear() == null || quarter.getYear() < 1900 || quarter.getYear() > 2200)
+                throw new IllegalArgumentException("请选择有效年份");
+            quarters.putIfAbsent(quarterStart(quarter.getYear(), quarter.getSeason()), quarter);
+        }
+        QuarterSelection latest = quarters.firstEntry().getValue();
+        campaign.setMikanQuarters(new ArrayList<>(quarters.values()));
+        campaign.setMikanYear(latest.getYear());
+        campaign.setMikanSeason(latest.getSeason());
+        campaign.setStartDate(quarters.lastKey().toString());
+        campaign.setEndDate(quarters.firstKey().plusMonths(3).minusDays(1).toString());
     }
     private static LocalDate quarterStart(int year,String season) {
         int month=switch(Objects.toString(season,"")) { case "冬"->1; case "春"->4; case "夏"->7; case "秋"->10; default->throw new IllegalArgumentException("请选择冬、春、夏或秋季"); };
         return LocalDate.of(year,month,1);
     }
-    static void dates(Campaign campaign,LocalDate start) {
-        campaign.setStartDate(start.toString()); campaign.setEndDate(start.plusMonths(3).minusDays(1).toString());
-    }
     public void validateSelection(Campaign campaign) {
-        normalize(campaign);
-        if("MIKAN".equals(campaign.getCatalogSource())&&seasons().stream().noneMatch(s->Objects.equals(s.getYear(),campaign.getMikanYear())&&Objects.equals(s.getSeason(),campaign.getMikanSeason())))
-            throw new IllegalArgumentException("Mikan 尚未提供该年份、季度目录，请刷新后选择");
+        Set<QuarterSelection> available = new HashSet<>();
+        for (Mikan.Season season : seasons()) available.add(new QuarterSelection(season.getYear(), season.getSeason()));
+        if (!available.containsAll(campaign.effectiveQuarters()))
+            throw new IllegalArgumentException("所选季度不在 Mikan 目录列表中");
     }
     public List<MikanCatalogEntry> preview(int year,String season) {
-        Campaign selection=new Campaign(); selection.setCatalogSource("MIKAN"); selection.setMikanYear(year); selection.setMikanSeason(season); validateSelection(selection);
+        Campaign selection = new Campaign();
+        selection.setScopeMode("QUARTER");
+        selection.setMikanQuarters(List.of(new QuarterSelection(year, season)));
+        normalize(selection);
+        validateSelection(selection);
         return entries(year,season);
     }
     private List<MikanCatalogEntry> entries(int year,String season) {
@@ -114,13 +131,19 @@ public class MikanQuarterCatalog {
     }
     /** At most three detail requests per scheduler step, with durable snapshot and offset. */
     public boolean scanStep(Campaign campaign,SubjectCatalogProvider subjects) {
-        boolean current="CURRENT_SEASON".equals(campaign.effectiveScopeMode());
-        if(current&&!updateCurrentSeason(campaign)) return false;
         String id="mikan-catalog:"+campaign.getId();
         Cursor cursor=repository.get("upgrade_scan_cursors",id,Cursor.class).orElseGet(Cursor::new);
         if(cursor.isComplete()) return true;
         if(cursor.getMikanEntries()==null) {
-            cursor.setMikanEntries(current?entries(campaign.getActiveYear(),campaign.getActiveSeason()):preview(campaign.getMikanYear(),campaign.getMikanSeason()));
+            List<QuarterSelection> quarters = campaign.effectiveQuarters();
+            if (quarters.isEmpty()) throw new IllegalArgumentException("请选择 1 至 24 个季度");
+            Map<String, MikanCatalogEntry> entries = new LinkedHashMap<>();
+            for (QuarterSelection quarter : quarters) {
+                for (MikanCatalogEntry entry : preview(quarter.getYear(), quarter.getSeason())) {
+                    entries.putIfAbsent(entry.getMikanId(), entry);
+                }
+            }
+            cursor.setMikanEntries(new ArrayList<>(entries.values()));
             cursor.setTotal(cursor.getMikanEntries().size());
             cursor.setId(id); cursor.setScope(campaign.getId()); cursor.setScanStarted(System.currentTimeMillis()); save(cursor);
         }
@@ -152,24 +175,6 @@ public class MikanQuarterCatalog {
         }
         if(cursor.getOffset()>=cursor.getTotal()) { cursor.setComplete(true); cursor.setLastSuccess(System.currentTimeMillis()); if(!cursor.isCoverageIncomplete()) cursor.setError(null); save(cursor); }
         return cursor.isComplete();
-    }
-    private boolean updateCurrentSeason(Campaign campaign) {
-        List<Mikan.Season> available=seasons();
-        Mikan.Season current=available.stream().filter(season->Boolean.TRUE.equals(season.getSelect())).findFirst().orElse(available.get(0));
-        if(Objects.equals(current.getYear(),campaign.getActiveYear())&&Objects.equals(current.getSeason(),campaign.getActiveSeason())) return true;
-        return ani.rss.persistence.DatabaseManager.transaction(connection -> {
-            Campaign latest=repository.get("upgrade_campaigns",campaign.getId(),Campaign.class).orElse(campaign);
-            if(!latest.isEnabled()||"DELETED".equals(latest.getState())||latest.getRevision()!=campaign.getRevision()) return false;
-            campaign.setActiveYear(current.getYear());
-            campaign.setActiveSeason(current.getSeason());
-            dates(campaign,quarterStart(current.getYear(),current.getSeason()));
-            repository.save("upgrade_campaigns",campaign.getId(),null,null,"ENABLED",campaign.getRevision(),campaign);
-            for(String prefix:List.of("mikan-catalog:","catalog:")) {
-                Cursor cursor=new Cursor(); cursor.setId(prefix+campaign.getId()); cursor.setScope(campaign.getId());
-                repository.save("upgrade_scan_cursors",cursor.getId(),campaign.getId(),null,"PENDING",1,cursor);
-            }
-            return true;
-        });
     }
     private void save(Cursor cursor) { repository.save("upgrade_scan_cursors",cursor.getId(),cursor.getScope(),null,cursor.isComplete()?(cursor.isCoverageIncomplete()?"INCOMPLETE":"COMPLETE"):"SCANNING",1,cursor); }
 }

@@ -9,11 +9,10 @@
       <div class="dialog-body">
         <el-form label-width="auto">
           <el-form-item label="任务名称">
-            <el-input v-model="campaignForm.name" aria-label="订阅名称" placeholder="例如：自动追当季新番 / 2026 年秋季动画"/>
+            <el-input v-model="campaignForm.name" aria-label="订阅名称" placeholder="例如：2026 年夏秋番自动洗版"/>
           </el-form-item>
           <el-form-item label="范围模式">
             <el-radio-group v-model="campaignForm.scopeMode" @change="$emit('change-scope-mode')">
-              <el-radio-button value="CURRENT_SEASON">自动追当季</el-radio-button>
               <el-radio-button value="QUARTER">指定季度</el-radio-button>
               <el-radio-button value="DATE_RANGE">自定义时间段</el-radio-button>
             </el-radio-group>
@@ -25,24 +24,28 @@
             </el-radio-group>
           </el-form-item>
 
-          <template v-if="campaignForm.scopeMode === 'CURRENT_SEASON' || campaignForm.scopeMode === 'QUARTER'">
-            <el-form-item v-if="campaignForm.scopeMode === 'QUARTER'" label="年份与季度">
+          <template v-if="campaignForm.scopeMode === 'QUARTER'">
+            <el-form-item label="选择季度">
               <div class="season-controls">
-                <el-select v-model="campaignForm.mikanYear" aria-label="订阅年份" placeholder="选择年份" filterable :loading="seasonLoading" @change="$emit('change-mikan-year')">
-                  <el-option v-for="year in mikanYears" :key="year" :label="`${year} 年`" :value="year"/>
-                </el-select>
-                <el-select v-model="campaignForm.mikanSeason" aria-label="订阅季度" placeholder="选择季度" :loading="seasonLoading" @change="$emit('load-mikan-preview')">
-                  <el-option v-for="s in mikanQuarters" :key="s.season" :label="seasonLabels[s.season]" :value="s.season"/>
+                <el-select
+                    :model-value="selectedQuarterKeys"
+                    multiple
+                    filterable
+                    collapse-tags
+                    collapse-tags-tooltip
+                    :max-collapse-tags="3"
+                    aria-label="订阅季度"
+                    placeholder="可多选一个或多个季度"
+                    :loading="seasonLoading"
+                    class="quarter-select"
+                    @change="keys => $emit('change-quarters', keys)">
+                  <el-option
+                      v-for="opt in quarterOptions"
+                      :key="opt.key"
+                      :value="opt.key"
+                      :label="opt.label"/>
                 </el-select>
                 <el-button bg text :loading="seasonLoading" @click="$emit('load-mikan-seasons')">刷新目录</el-button>
-              </div>
-            </el-form-item>
-            <el-form-item v-else label="当季跟随">
-              <div class="inline-row">
-                <el-text size="small" type="info">
-                  随 Mikan 换季自动纳入新番{{ campaignForm.mikanYear && campaignForm.mikanSeason ? `（当前：${campaignForm.mikanYear} 年${campaignForm.mikanSeason}季）` : '' }}
-                </el-text>
-                <el-button bg text size="small" :loading="seasonLoading" @click="$emit('load-mikan-seasons')">刷新当季</el-button>
               </div>
             </el-form-item>
             <el-alert v-if="seasonError" :title="seasonError" :type="editingUnchangedQuarter ? 'warning' : 'error'" :closable="false" show-icon/>
@@ -55,7 +58,7 @@
                     已排除 {{ seasonEntries.length - selectedSeasonCount }} 部
                   </el-tag>
                   <el-text v-if="previewError" size="small" type="warning">{{ previewError }}</el-text>
-                  <el-text v-else-if="!seasonEntries.length" size="small" type="info">刷新目录后可按更新日与关键词批量挑选</el-text>
+                  <el-text v-else-if="!seasonEntries.length" size="small" type="info">选择季度后可按季度、更新日与关键词批量挑选</el-text>
                 </div>
                 <el-button
                     bg
@@ -159,6 +162,27 @@
       </div>
     </div>
 
+    <div v-if="quarterTags.length > 1" class="picker-day-pills">
+      <el-button
+          size="small"
+          :type="pickerQuarter === 'ALL' ? 'primary' : ''"
+          :bg="pickerQuarter !== 'ALL'"
+          :text="pickerQuarter !== 'ALL'"
+          @click="pickerQuarter = 'ALL'">
+        全部已选季度 ({{ seasonEntries.length }})
+      </el-button>
+      <el-button
+          v-for="q in quarterTags"
+          :key="q"
+          size="small"
+          :type="pickerQuarter === q ? 'primary' : ''"
+          :bg="pickerQuarter !== q"
+          :text="pickerQuarter !== q"
+          @click="pickerQuarter = q">
+        {{ q }}
+      </el-button>
+    </div>
+
     <div v-if="dayCategories.length > 1" class="picker-day-pills">
       <el-button
           size="small"
@@ -166,7 +190,7 @@
           :bg="pickerDay !== 'ALL'"
           :text="pickerDay !== 'ALL'"
           @click="pickerDay = 'ALL'">
-        全部更新日 ({{ seasonEntries.length }})
+        全部更新日
       </el-button>
       <el-button
           v-for="day in dayCategories"
@@ -180,7 +204,7 @@
       </el-button>
     </div>
 
-    <el-scrollbar max-height="60vh" always>
+    <el-scrollbar max-height="58vh" always>
       <div class="picker-scroll-body">
         <el-empty v-if="!filteredEntries.length" description="当前筛选条件下没有匹配的番剧"/>
         <div v-else class="catalog-grid">
@@ -199,7 +223,10 @@
             <div class="catalog-item-main">
               <div class="catalog-item-title" :title="row.title">{{ row.title }}</div>
               <div class="catalog-item-meta">
-                <el-tag v-if="row.category" size="small" type="info">{{ row.category }}</el-tag>
+                <div class="meta-tags">
+                  <el-tag v-for="q in (row.quarterLabels || [])" :key="q" size="small" type="primary">{{ q }}</el-tag>
+                  <el-tag v-if="row.category" size="small" type="info">{{ row.category }}</el-tag>
+                </div>
                 <a :href="row.url" target="_blank" rel="noopener noreferrer" class="source-link" @click.stop>Mikan ↗</a>
               </div>
             </div>
@@ -221,15 +248,15 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { seasonLabels, subjectTypeOptions } from '@/js/upgrade.js'
+import { subjectTypeOptions } from '@/js/upgrade.js'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   campaignForm: { type: Object, required: true },
   settings: { type: Object, default: null },
   policyRows: { type: Array, default: () => [] },
-  mikanYears: { type: Array, default: () => [] },
-  mikanQuarters: { type: Array, default: () => [] },
+  quarterOptions: { type: Array, default: () => [] },
+  selectedQuarterKeys: { type: Array, default: () => [] },
   seasonEntries: { type: Array, default: () => [] },
   selectedSeasonCount: { type: Number, default: 0 },
   seasonLoading: { type: Boolean, default: false },
@@ -245,13 +272,13 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
-  'update:modelValue', 'change-scope-mode', 'change-mikan-year',
-  'load-mikan-seasons', 'load-mikan-preview', 'sync-date-action',
-  'set-campaign-title', 'save'
+  'update:modelValue', 'change-scope-mode', 'change-quarters',
+  'load-mikan-seasons', 'sync-date-action', 'set-campaign-title', 'save'
 ])
 
 const catalogPickerDialog = ref(false)
 const pickerKeyword = ref('')
+const pickerQuarter = ref('ALL')
 const pickerDay = ref('ALL')
 const pickerStatus = ref('ALL')
 
@@ -268,9 +295,20 @@ watch(() => props.modelValue, visible => {
 watch(catalogPickerDialog, visible => {
   if (visible) {
     pickerKeyword.value = ''
+    pickerQuarter.value = 'ALL'
     pickerDay.value = 'ALL'
     pickerStatus.value = 'ALL'
   }
+})
+
+const quarterTags = computed(() => {
+  const seen = []
+  for (const item of props.seasonEntries || []) {
+    for (const q of item.quarterLabels || []) {
+      if (q && !seen.includes(q)) seen.push(q)
+    }
+  }
+  return seen
 })
 
 const dayCategories = computed(() => {
@@ -284,6 +322,7 @@ const dayCategories = computed(() => {
 const filteredEntries = computed(() => {
   const q = pickerKeyword.value.trim().toLowerCase()
   return (props.seasonEntries || []).filter(row => {
+    if (pickerQuarter.value !== 'ALL' && !(row.quarterLabels || []).includes(pickerQuarter.value)) return false
     if (pickerDay.value !== 'ALL' && row.category !== pickerDay.value) return false
     const excluded = props.isMikanTitleExcluded(row.mikanId)
     if (pickerStatus.value === 'SELECTED' && excluded) return false
@@ -312,17 +351,17 @@ function batchSetVisible(included) {
 <style scoped>
 .dialog-body { padding: 4px 14px 16px 4px; display: flex; flex-direction: column; gap: 12px; }
 .season-controls { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
-.season-controls :deep(.el-select), .season-controls :deep(.el-date-editor) { flex: 1; min-width: 140px; }
-.inline-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; width: 100%; }
+.quarter-select { flex: 1; min-width: 220px; }
+.season-controls :deep(.el-date-editor) { flex: 1; min-width: 140px; }
 .catalog-summary { width: 100%; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: 8px; background: var(--el-fill-color-light); }
 .catalog-summary-info { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.source-link { color: var(--el-color-primary); text-decoration: none; font-size: 12px; }
+.source-link { color: var(--el-color-primary); text-decoration: none; font-size: 12px; flex-shrink: 0; }
 .source-link:hover { text-decoration: underline; }
 .ml-8 { margin-left: 8px; }
 .picker-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .picker-search { width: min(240px, 100%); }
 .picker-status-pills, .picker-batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.picker-day-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
+.picker-day-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .picker-scroll-body { padding: 2px 14px 10px 2px; }
 .catalog-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .catalog-item { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 8px; background: var(--el-fill-color-lighter); border: 1px solid var(--el-border-color-lighter); cursor: pointer; transition: border-color 0.15s, opacity 0.15s; }
@@ -331,6 +370,7 @@ function batchSetVisible(included) {
 .catalog-item-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
 .catalog-item-title { font-size: 13px; line-height: 1.4; font-weight: 500; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .catalog-item-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.meta-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .picker-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; width: 100%; }
 @media (max-width: 960px) { .catalog-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .catalog-grid { grid-template-columns: 1fr; } }

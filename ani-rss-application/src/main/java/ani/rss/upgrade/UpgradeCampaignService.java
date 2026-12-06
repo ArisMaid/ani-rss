@@ -91,8 +91,10 @@ public class UpgradeCampaignService {
         if(previous!=null&&previous.getRevision()!=campaign.getRevision()) UpgradeModeService.conflict(previous.getRevision());
         if(campaign.getCatalogSource()!=null&&!Set.of("MIKAN","DATE").contains(campaign.getCatalogSource())
                 &&UpgradeSettings.blank(campaign.getScopeMode())) throw new IllegalArgumentException("目录来源无效");
+        String requestedScope=campaign.getScopeMode();
+        if(!UpgradeSettings.blank(requestedScope)&&!Set.of("QUARTER","DATE_RANGE").contains(requestedScope))
+            throw new IllegalArgumentException("目录范围无效");
         String scope=campaign.effectiveScopeMode();
-        if(!Set.of("CURRENT_SEASON","QUARTER","DATE_RANGE").contains(scope)) throw new IllegalArgumentException("目录范围无效");
         campaign.setScopeMode(scope);
         boolean mikanScope=!"DATE_RANGE".equals(scope);
         campaign.setCatalogSource(mikanScope?"MIKAN":"DATE");
@@ -104,25 +106,13 @@ public class UpgradeCampaignService {
         campaign.setExcludedMikanSubjects(mikanScope?new LinkedHashMap<>(exclusions):new LinkedHashMap<>());
         campaign.setExcludedMikanIds(mikanScope?new LinkedHashSet<>(mikanExclusions):new LinkedHashSet<>());
         LocalDate today=LocalDate.now(java.time.ZoneId.of(ConfigUtil.snapshot().getUpgrade().getTimezone()));
-        campaign.setActiveYear(null); campaign.setActiveSeason(null);
-        if("CURRENT_SEASON".equals(scope)) {
-            campaign.setMikanYear(null); campaign.setMikanSeason(null);
-            if(previous!=null&&"CURRENT_SEASON".equals(previous.effectiveScopeMode())) {
-                campaign.setActiveYear(previous.getActiveYear()); campaign.setActiveSeason(previous.getActiveSeason());
-                campaign.setStartDate(previous.getStartDate()); campaign.setEndDate(previous.getEndDate());
-            }
-            if(UpgradeSettings.blank(campaign.getStartDate())||UpgradeSettings.blank(campaign.getEndDate()))
-                MikanQuarterCatalog.dates(campaign,today.withDayOfMonth(1).minusMonths((today.getMonthValue()-1)%3));
-        } else {
-            MikanQuarterCatalog.normalize(campaign);
-            if("QUARTER".equals(scope)&&(previous==null||!"QUARTER".equals(previous.effectiveScopeMode())
-                    ||!Objects.equals(previous.getMikanYear(),campaign.getMikanYear())||!Objects.equals(previous.getMikanSeason(),campaign.getMikanSeason())))
-                mikan.validateSelection(campaign);
-        }
+        MikanQuarterCatalog.normalize(campaign);
+        boolean scopeChanged=previous!=null&&catalogScopeChanged(previous,campaign);
+        if(mikanScope&&(previous==null||scopeChanged)) mikan.validateSelection(campaign);
         LocalDate start=campaignDate(campaign.getStartDate()), end=campaignDate(campaign.getEndDate());
         if(start.isAfter(end)) throw new IllegalArgumentException("起始日期不能晚于结束日期");
         if(UpgradeSettings.blank(campaign.getActionMode())) campaign.setActionMode(previous!=null?previous.effectiveActionMode()
-                :(!"CURRENT_SEASON".equals(scope)&&end.isBefore(today)?"ARCHIVE_ONCE":"AUTO_UPGRADE"));
+                :(end.isBefore(today)?"ARCHIVE_ONCE":"AUTO_UPGRADE"));
         if(!Set.of("ARCHIVE_ONCE","AUTO_UPGRADE").contains(campaign.getActionMode())) throw new IllegalArgumentException("任务动作无效");
         if(monitorOnly(campaign.getLibraryId())) campaign.setLibraryId("UNASSIGNED");
         else if(!ConfigUtil.snapshot().getUpgrade().hasLibrary(campaign.getLibraryId())) throw new IllegalArgumentException("请选择已配置媒体库，或使用仅订阅监测");
@@ -140,19 +130,12 @@ public class UpgradeCampaignService {
             return DatabaseManager.transaction(connection -> {
                 var latest=repository.get("upgrade_campaigns",savedId,Campaign.class).orElse(null);
                 if(previous!=null&&latest!=null&&latest.getRevision()!=previous.getRevision()) UpgradeModeService.conflict(latest.getRevision());
-                if(latest!=null&&"CURRENT_SEASON".equals(campaign.effectiveScopeMode())&&"CURRENT_SEASON".equals(latest.effectiveScopeMode())) {
-                    campaign.setActiveYear(latest.getActiveYear()); campaign.setActiveSeason(latest.getActiveSeason());
-                    campaign.setStartDate(latest.getStartDate()); campaign.setEndDate(latest.getEndDate());
-                }
                 campaign.setId(savedId); campaign.setState(campaign.isEnabled()?"ENABLED":"PAUSED");
                 repository.save("upgrade_campaigns",savedId,null,null,campaign.getState(),campaign.getRevision(),campaign);
-                if(previous!=null&&(!Objects.equals(previous.effectiveScopeMode(),campaign.effectiveScopeMode())
-                        ||"QUARTER".equals(scope)&&(!Objects.equals(previous.getMikanYear(),campaign.getMikanYear())
-                        ||!Objects.equals(previous.getMikanSeason(),campaign.getMikanSeason()))))
-                    repository.closeCampaignBindings(savedId);
+                if(scopeChanged) repository.closeCampaignBindings(savedId);
                 if(needsCatalogScan(previous,campaign)) {
                     resetCursor("catalog:"+savedId,savedId);
-                    if("MIKAN".equals(campaign.getCatalogSource())) resetCursor("mikan-catalog:"+savedId,savedId);
+                    if(mikanScope||scopeChanged) resetCursor("mikan-catalog:"+savedId,savedId);
                 }
                 Set<String> before=previous==null||previous.getExcludedMikanSubjects()==null?Set.of():new HashSet<>(previous.getExcludedMikanSubjects().values());
                 Set<String> after=new HashSet<>(campaign.getExcludedMikanSubjects().values());
@@ -198,10 +181,15 @@ public class UpgradeCampaignService {
         Cursor cursor=new Cursor(); cursor.setId(id); cursor.setScope(campaign);
         repository.save("upgrade_scan_cursors",id,campaign,null,"PENDING",1,cursor);
     }
+    private static boolean catalogScopeChanged(Campaign previous,Campaign current) {
+        String scope=current.effectiveScopeMode();
+        return !scope.equals(previous.effectiveScopeMode())
+                ||"QUARTER".equals(scope)&&!new HashSet<>(previous.effectiveQuarters()).equals(new HashSet<>(current.effectiveQuarters()));
+    }
     public static boolean needsCatalogScan(Campaign previous,Campaign current) {
         return previous==null||!Objects.equals(previous.getStartDate(),current.getStartDate())
                 ||!Objects.equals(previous.getEndDate(),current.getEndDate())||!Objects.equals(previous.getLibraryId(),current.getLibraryId())
-                ||!Objects.equals(previous.effectiveScopeMode(),current.effectiveScopeMode())
+                ||catalogScopeChanged(previous,current)
                 ||previous.isIncludeBangumiSupplement()!=current.isIncludeBangumiSupplement()
                 ||!Objects.equals(previous.getAllowedTypes(),current.getAllowedTypes())
                 ||!Objects.equals(previous.getExcludedMikanIds(),current.getExcludedMikanIds())
@@ -256,13 +244,6 @@ public class UpgradeCampaignService {
         String mikanId=UpgradeHttp.string(binding,"mikanId");
         if(mikanId!=null) return ids.contains(mikanId);
         return target.getVerifiedRssUrls().stream().anyMatch(feed->MikanQuarterCatalog.feedMatches(feed,ids));
-    }
-
-    boolean fromPriorSeason(Target target,Campaign campaign) {
-        if(!"CURRENT_SEASON".equals(campaign.effectiveScopeMode())||campaign.getActiveYear()==null) return false;
-        var binding=repository.includedBinding(target.getId(),campaign.getId()).orElse(null);
-        String year=UpgradeHttp.string(binding,"mikanYear"), season=UpgradeHttp.string(binding,"mikanSeason");
-        return year!=null&&(!year.equals(campaign.getActiveYear().toString())||!Objects.equals(season,campaign.getActiveSeason()));
     }
 
     private boolean matches(Target target,Campaign campaign) {

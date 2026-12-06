@@ -6,6 +6,7 @@ import ani.rss.entity.MikanInfo;
 import ani.rss.persistence.DatabaseManager;
 import ani.rss.service.MikanService;
 import ani.rss.upgrade.UpgradeModels.*;
+import ani.rss.upgrade.UpgradeModels.Campaign.QuarterSelection;
 import ani.rss.util.other.ConfigUtil;
 import cn.hutool.core.bean.BeanUtil;
 import com.google.gson.*;
@@ -53,12 +54,26 @@ class MikanQuarterCatalogTest {
         verify(mikan,never()).list(any(),any());
     }
     @Test void canonicalDatesIgnoreClientRangeAndLegacyDatesStayLiteral() {
-        Campaign c=campaign(); c.setStartDate("1990-01-01"); MikanQuarterCatalog.normalize(c);
+        Campaign c=new Gson().fromJson("""
+                {"catalogSource":"MIKAN","mikanYear":2024,"mikanSeason":"春","startDate":"1990-01-01"}
+                """,Campaign.class);
+        assertEquals(List.of(new QuarterSelection(2024,"春")),c.effectiveQuarters());
+        MikanQuarterCatalog.normalize(c);
         assertEquals("2024-04-01",c.getStartDate()); assertEquals("2024-06-30",c.getEndDate());
-        c.setMikanSeason("冬"); MikanQuarterCatalog.normalize(c); assertEquals("2024-03-31",c.getEndDate());
-        c.setCatalogSource(null); c.setStartDate("2024-02-17"); c.setEndDate("2024-05-19"); MikanQuarterCatalog.normalize(c);
-        assertEquals("2024-02-17",c.getStartDate()); assertEquals("2024-05-19",c.getEndDate()); assertNull(c.getMikanYear());
-        c.setCatalogSource("MIKAN"); c.setMikanYear(2024); c.setMikanSeason("Q4"); assertThrows(IllegalArgumentException.class,()->MikanQuarterCatalog.normalize(c));
+        c.effectiveQuarters().clear();
+        assertEquals(1,c.getMikanQuarters().size());
+        c.setMikanQuarters(List.of(new QuarterSelection(2024,"冬")));
+        MikanQuarterCatalog.normalize(c); assertEquals("2024-03-31",c.getEndDate());
+        c.setCatalogSource("DATE"); c.setStartDate("2024-02-17"); c.setEndDate("2024-05-19"); MikanQuarterCatalog.normalize(c);
+        assertEquals("2024-02-17",c.getStartDate()); assertEquals("2024-05-19",c.getEndDate());
+        assertTrue(c.getMikanQuarters().isEmpty()); assertNull(c.getMikanYear()); assertNull(c.getMikanSeason());
+        c.setCatalogSource("MIKAN");
+        for (List<QuarterSelection> invalid : List.of(List.<QuarterSelection>of(),
+                Collections.nCopies(25,new QuarterSelection(2024,"秋")),
+                List.of(new QuarterSelection(2201,"秋")),List.of(new QuarterSelection(2024,"Q4")))) {
+            c.setMikanQuarters(invalid);
+            assertThrows(IllegalArgumentException.class,()->MikanQuarterCatalog.normalize(c));
+        }
     }
     @Test void previewDeduplicatesMikanIdsAndRejectsAnUnexpectedOrigin() {
         Mikan data=directory(1); data.getWeeks().get(0).getItems().add(data.getWeeks().get(0).getItems().get(0)); when(mikan.catalog(any())).thenReturn(data);
@@ -72,12 +87,65 @@ class MikanQuarterCatalogTest {
         assertThrows(UpgradeHttp.SourceFailure.class,()->MikanQuarterCatalog.binding(html(1).replace("https://bgm.tv","https://untrusted.example"),"https://mikanani.me/Home/Bangumi/1"));
     }
     @Test void savePersistsSelectionAndAllowsPauseDuringAnUpstreamOutage() {
-        var service=new UpgradeCampaignService(repository,new QualityPolicyEngine(),catalog); var policy=service.savePolicy(null,new QualityPolicyEngine.Policy());
-        Campaign c=campaign(); c.setPolicyId(policy.getId()); c.setStartDate("1900-01-01"); var saved=service.saveCampaign(null,c);
-        assertEquals("2024-04-01",saved.getStartDate()); assertEquals("春",repository.get("upgrade_campaigns",saved.getId(),Campaign.class).orElseThrow().getMikanSeason());
-        when(mikan.catalog(any())).thenThrow(new UpgradeHttp.SourceFailure("UPSTREAM_UNAVAILABLE",true));
-        saved.setEnabled(false); assertFalse(service.saveCampaign(saved.getId(),saved).isEnabled());
-        saved.setMikanSeason("夏"); assertThrows(UpgradeHttp.SourceFailure.class,()->service.saveCampaign(saved.getId(),saved));
+        var summer=new QuarterSelection(2026,"夏");
+        var fall=new QuarterSelection(2026,"秋");
+        var spring=new QuarterSelection(2026,"春");
+        var winter=new QuarterSelection(2026,"冬");
+        when(mikan.catalog(any())).thenReturn(new Mikan().setSeasons(List.of(
+                new Mikan.Season().setYear(2026).setSeason("夏"),new Mikan.Season().setYear(2026).setSeason("秋"),
+                new Mikan.Season().setYear(2026).setSeason("春"))));
+        var service=new UpgradeCampaignService(repository,new QualityPolicyEngine(),catalog);
+        var policy=service.savePolicy(null,new QualityPolicyEngine.Policy());
+        Campaign draft=campaign();
+        draft.setPolicyId(policy.getId());
+        draft.setMikanQuarters(List.of(summer,fall,summer));
+        Campaign saved=service.saveCampaign(null,draft);
+        String id=saved.getId();
+        DatabaseManager.reopen();
+        Campaign restored=repository.get("upgrade_campaigns",id,Campaign.class).orElseThrow();
+        assertEquals(List.of(fall,summer),restored.getMikanQuarters());
+        assertEquals("2026-07-01",restored.getStartDate()); assertEquals("2026-12-31",restored.getEndDate());
+        assertEquals(2026,restored.getMikanYear()); assertEquals("秋",restored.getMikanSeason());
+
+        var target=new SubjectCatalogProvider(repository,catalog).accept(restored,subject(1,"2026-07-02"),"BANGUMI_DETAIL",true,"1");
+        for (String prefix : List.of("catalog:","mikan-catalog:")) {
+            Cursor cursor=new Cursor();
+            cursor.setId(prefix+id); cursor.setScope(id); cursor.setComplete(true);
+            repository.save("upgrade_scan_cursors",cursor.getId(),id,null,"COMPLETE",1,cursor);
+        }
+        doThrow(new UpgradeHttp.SourceFailure("UPSTREAM_UNAVAILABLE",true)).when(mikan).catalog(any());
+        restored.setMikanQuarters(List.of(summer,fall));
+        restored.setEnabled(false);
+        Campaign paused=service.saveCampaign(id,restored);
+        assertFalse(paused.isEnabled());
+        assertFalse(UpgradeCampaignService.needsCatalogScan(saved,paused));
+        assertTrue(repository.includedBinding(target.getId(),id).isPresent());
+        assertTrue(repository.get("upgrade_scan_cursors","mikan-catalog:"+id,Cursor.class).orElseThrow().isComplete());
+        paused.setMikanQuarters(List.of(fall,summer,winter));
+        assertThrows(UpgradeHttp.SourceFailure.class,()->service.saveCampaign(id,paused));
+
+        doReturn(new Mikan().setSeasons(List.of(
+                new Mikan.Season().setYear(2026).setSeason("夏"),new Mikan.Season().setYear(2026).setSeason("秋"),
+                new Mikan.Season().setYear(2026).setSeason("春")))).when(mikan).catalog(any());
+        assertEquals("所选季度不在 Mikan 目录列表中",
+                assertThrows(IllegalArgumentException.class,()->service.saveCampaign(id,paused)).getMessage());
+        paused.setMikanQuarters(List.of(fall,spring));
+        Campaign extended=service.saveCampaign(id,paused);
+        new SubjectCatalogProvider(repository,catalog).accept(extended,subject(1,"2026-07-02"),"BANGUMI_DETAIL",true,"1");
+        for (String prefix : List.of("catalog:","mikan-catalog:")) {
+            Cursor cursor=repository.get("upgrade_scan_cursors",prefix+id,Cursor.class).orElseThrow();
+            cursor.setComplete(true);
+            repository.save("upgrade_scan_cursors",cursor.getId(),id,null,"COMPLETE",1,cursor);
+        }
+        Campaign beforeChange=UpgradeModels.snapshot(extended,Campaign.class);
+        extended.setMikanQuarters(List.of(fall,summer,spring));
+        Campaign changed=service.saveCampaign(id,extended);
+        assertEquals(beforeChange.getStartDate(),changed.getStartDate()); assertEquals(beforeChange.getEndDate(),changed.getEndDate());
+        assertTrue(UpgradeCampaignService.needsCatalogScan(beforeChange,changed));
+        assertTrue(repository.includedBinding(target.getId(),id).isEmpty());
+        for (String prefix : List.of("catalog:","mikan-catalog:")) {
+            assertFalse(repository.get("upgrade_scan_cursors",prefix+id,Cursor.class).orElseThrow().isComplete());
+        }
     }
     @Test void cancellationSurvivesRestartAndBothDiscoveryPathsWithoutGlobalExclusion() {
         when(mikan.catalog(any())).thenReturn(directory(2));

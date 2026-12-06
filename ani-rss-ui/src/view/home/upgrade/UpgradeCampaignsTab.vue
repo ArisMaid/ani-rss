@@ -84,7 +84,7 @@
         <div class="section-heading">
           <div>
             <h3>自动订阅任务</h3>
-            <el-text size="small" type="info">支持自动追当季、指定季度或自定义时间段；当季默认持续洗版，往季默认下载最优一次。</el-text>
+            <el-text size="small" type="info">支持多选指定季度或自定义时间段；当季默认持续洗版，往季默认下载最优一次。</el-text>
           </div>
           <el-button type="primary" icon="Plus" @click="$emit('new-campaign')">新增订阅任务</el-button>
         </div>

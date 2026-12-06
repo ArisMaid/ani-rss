@@ -146,8 +146,7 @@ public class UpgradeScheduler {
             for(Target target:repository.dueTargets(now,20)) {
                 Campaign campaign=campaigns.selectCampaign(target);
                 boolean stopped=campaign!=null&&stopped(target,campaign);
-                boolean lowFrequency=target.getYieldedSubscriptionId()==null&&(target.isFinished()||SubjectEpisodeResolver.isMovie(target)
-                        ||campaign!=null&&campaigns.fromPriorSeason(target,campaign));
+                boolean lowFrequency=target.getYieldedSubscriptionId()==null&&(target.isFinished()||SubjectEpisodeResolver.isMovie(target));
                 boolean archived=isArchive(campaign)&&target.isReachedTopQuality();
                 long interval=stopped||archived?TOP_QUALITY_INTERVAL:lowFrequency?FINISHED_INTERVAL:ACTIVE_INTERVAL;
                 if(campaign!=null&&!stopped) {

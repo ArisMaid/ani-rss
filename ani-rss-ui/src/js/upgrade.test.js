@@ -3,7 +3,8 @@ import {
     defaultPolicy, mappingText, moveDimension, parseMappings, quarterDateRange, mikanSeasonChoices,
     applyPolicyPreset, applyFansubPreference, applyParameterPreset, parameterPresets, mergeFansubAliases,
     parameterLabel, effectiveScopeMode, effectiveActionMode, campaignScopeSummary, libraryLabel, canRetryJob, canCancelJob,
-    bytesToGb, gbToBytes, mappingRowsToText, textToMappingRows, objectToPairs, pairsToObject, targetStatusGroup, policySummaryText
+    bytesToGb, gbToBytes, mappingRowsToText, textToMappingRows, objectToPairs, pairsToObject, targetStatusGroup, policySummaryText,
+    effectiveQuarters, quartersDateRange, mikanQuarterOptions
 } from './upgrade.js'
 describe('upgrade settings and rule controls', () => {
     it('applies a full preset to a draft while preserving the existing identity and revision', () => {
@@ -91,10 +92,14 @@ describe('upgrade settings and rule controls', () => {
     it('derives Route A scope/action labels, local library label, and backend-aligned job button guards', () => {
         expect(effectiveScopeMode({catalogSource: 'MIKAN'})).toBe('QUARTER')
         expect(effectiveScopeMode({catalogSource: 'DATE'})).toBe('DATE_RANGE')
-        expect(effectiveScopeMode({scopeMode: 'CURRENT_SEASON'})).toBe('CURRENT_SEASON')
+        expect(effectiveScopeMode({scopeMode: 'QUARTER'})).toBe('QUARTER')
         expect(effectiveActionMode({})).toBe('AUTO_UPGRADE')
-        expect(campaignScopeSummary({scopeMode: 'CURRENT_SEASON', activeYear: 2026, activeSeason: '秋'})).toBe('自动追当季（2026 年秋季）')
+        expect(campaignScopeSummary({scopeMode: 'QUARTER', mikanYear: 2026, mikanSeason: '秋'})).toBe('2026 年 · 秋季')
+        expect(campaignScopeSummary({scopeMode: 'QUARTER', mikanQuarters: [{year: 2026, season: '夏'}, {year: 2026, season: '秋'}]})).toBe('2026秋、2026夏')
         expect(campaignScopeSummary({scopeMode: 'DATE_RANGE', startDate: '2024-01-01', endDate: '2024-12-31'})).toBe('2024-01-01 至 2024-12-31')
+        expect(effectiveQuarters({mikanQuarters: [{year: 2026, season: '春'}, {year: 2026, season: '秋'}, {year: 2026, season: '春'}]})).toEqual([{year: 2026, season: '秋'}, {year: 2026, season: '春'}])
+        expect(quartersDateRange([{year: 2026, season: '春'}, {year: 2026, season: '秋'}])).toEqual({startDate: '2026-04-01', endDate: '2026-12-31'})
+        expect(mikanQuarterOptions([{year: 2026, season: '夏'}, {year: 2026, season: '秋', select: true}]).map(o => o.key)).toEqual(['2026:秋', '2026:夏'])
         expect(libraryLabel('LOCAL')).toBe('本地媒体目录')
         expect(libraryLabel('UNASSIGNED')).toBe('仅订阅监测')
         expect(canRetryJob({state: 'NEEDS_REVIEW', retryable: false})).toBe(true)

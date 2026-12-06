@@ -106,8 +106,8 @@
         :campaign-form="campaignForm"
         :settings="settings"
         :policy-rows="policyRows"
-        :mikan-years="mikanYears"
-        :mikan-quarters="mikanQuarters"
+        :quarter-options="quarterOptions"
+        :selected-quarter-keys="selectedQuarterKeys"
         :season-entries="seasonEntries"
         :selected-season-count="selectedSeasonCount"
         :season-loading="seasonLoading"
@@ -121,9 +121,8 @@
         :is-mikan-title-excluded="isMikanTitleExcluded"
         :busy="busy"
         @change-scope-mode="changeScopeMode"
-        @change-mikan-year="changeMikanYear"
+        @change-quarters="changeQuarters"
         @load-mikan-seasons="loadMikanSeasons"
-        @load-mikan-preview="loadMikanPreview"
         @sync-date-action="syncDateRangeDefaultAction"
         @set-campaign-title="setCampaignTitle"
         @save="saveCampaign"/>
@@ -296,9 +295,10 @@ import UpgradeCampaignDialog from './upgrade/UpgradeCampaignDialog.vue'
 import UpgradePolicyDialog from './upgrade/UpgradePolicyDialog.vue'
 import UpgradeTargetDetailDialog from './upgrade/UpgradeTargetDetailDialog.vue'
 import {
-  applyPolicyPreset, defaultPolicy, effectiveActionMode, effectiveScopeMode,
-  mappingText, mikanSeasonChoices, normalizePolicyForm, objectToPairs,
-  pairsToObject, parameterLabel, parameterOptions, parseMappings, quarterDateRange
+  applyPolicyPreset, defaultPolicy, effectiveActionMode, effectiveQuarters, effectiveScopeMode,
+  mappingText, mikanQuarterOptions, normalizePolicyForm, objectToPairs,
+  pairsToObject, parameterLabel, parameterOptions, parseMappings, parseQuarterKey,
+  quarterKey, quartersDateRange, quartersSignature
 } from '@/js/upgrade.js'
 
 const base = '/api/v2/upgrade'
@@ -359,30 +359,32 @@ const mikanSeasons = ref([]), seasonEntries = ref([])
 const seasonLoading = ref(false), previewLoading = ref(false), seasonError = ref(''), previewError = ref('')
 
 const tabDescriptions = {
-  campaigns: '运行模式、自动追当季 / 季度 / 时间段订阅与洗版任务',
+  campaigns: '运行模式、多季度订阅与自定义时间段自动洗版任务',
   targets: '按番剧追踪版本进度、手动让权接管、候选对比与章节映射',
   policies: '场景化质量规则预设、字幕组梯队、关键词过滤与实时标题试跑',
   jobs: '查看自动洗版与索引作业阶段、逐文件提交记录与异常重试',
   settings: '配置本地媒体目录、路径映射、可选 Emby 增强与 AI 辅助'
 }
 
-const mikanYears = computed(() => [...new Set(mikanSeasons.value.map(s => s.year))].sort((a, b) => b - a))
-const mikanQuarters = computed(() => mikanSeasonChoices(mikanSeasons.value, campaignForm.value.mikanYear))
+const quarterOptions = computed(() => mikanQuarterOptions(mikanSeasons.value))
+const selectedQuarterKeys = computed(() => effectiveQuarters(campaignForm.value).map(quarterKey))
 const editingUnchangedQuarter = computed(() => Boolean(
   campaignForm.value.id
   && campaignForm.value.scopeMode === 'QUARTER'
   && originalQuarterKey.value
-  && originalQuarterKey.value === `${campaignForm.value.mikanYear}:${campaignForm.value.mikanSeason}`
+  && originalQuarterKey.value === quartersSignature(campaignForm.value.mikanQuarters)
 ))
 const missingEffectivePolicy = computed(() => !campaignForm.value.policyId && !settings.value?.defaultPolicyId)
 const canSaveCampaign = computed(() => {
   const c = campaignForm.value
   if (!c.name?.trim() || !c.libraryId || missingEffectivePolicy.value) return false
   if (c.libraryId === 'LOCAL' && !hasLocalRoots.value) return false
-  if (c.scopeMode === 'CURRENT_SEASON') return true
   if (c.scopeMode === 'DATE_RANGE') return Boolean(c.startDate && c.endDate && c.startDate <= c.endDate)
-  if (editingUnchangedQuarter.value) return Boolean(c.mikanYear && c.mikanSeason)
-  return !seasonLoading.value && !previewLoading.value && !seasonError.value && mikanQuarters.value.some(s => s.season === c.mikanSeason)
+  const selected = effectiveQuarters(c)
+  if (!selected.length) return false
+  if (editingUnchangedQuarter.value) return true
+  const availableKeys = new Set(quarterOptions.value.map(o => o.key))
+  return !seasonLoading.value && !previewLoading.value && !seasonError.value && selected.every(q => availableKeys.has(quarterKey(q)))
 })
 const isMikanTitleExcluded = mikanId => Boolean(
   (campaignForm.value.excludedMikanIds || []).includes(mikanId)
@@ -501,12 +503,13 @@ function defaultCampaignLibraryId() {
 function newCampaign() {
   originalQuarterKey.value = ''
   campaignForm.value = {
-    name: '自动追当季新番',
-    scopeMode: 'CURRENT_SEASON',
+    name: '季度自动订阅',
+    scopeMode: 'QUARTER',
     actionMode: 'AUTO_UPGRADE',
     catalogSource: 'MIKAN',
     includeBangumiSupplement: false,
     allowedTypes: [],
+    mikanQuarters: [],
     mikanYear: null,
     mikanSeason: '',
     startDate: '',
@@ -527,39 +530,47 @@ function newCampaign() {
 
 function editCampaign(row) {
   const mode = effectiveScopeMode(row)
+  const quarters = effectiveQuarters(row)
   campaignForm.value = {
     ...clone(row),
     scopeMode: mode,
     actionMode: effectiveActionMode(row),
+    mikanQuarters: quarters,
+    mikanYear: quarters[0]?.year || null,
+    mikanSeason: quarters[0]?.season || '',
     allowedTypes: [...(row.allowedTypes || [])],
     excludedMikanIds: [...(row.excludedMikanIds || [])],
     excludedMikanSubjects: { ...(row.excludedMikanSubjects || {}) }
   }
-  originalQuarterKey.value = mode === 'QUARTER' && row.mikanYear && row.mikanSeason ? `${row.mikanYear}:${row.mikanSeason}` : ''
+  originalQuarterKey.value = mode === 'QUARTER' ? quartersSignature(quarters) : ''
   seasonEntries.value = []
   seasonError.value = ''
   previewError.value = ''
   campaignDialog.value = true
-  if (mode === 'CURRENT_SEASON' || mode === 'QUARTER') loadMikanSeasons()
+  if (mode === 'QUARTER') loadMikanSeasons()
 }
 
 function changeScopeMode() {
   const c = campaignForm.value
   seasonError.value = ''
   previewError.value = ''
-  if (c.scopeMode === 'CURRENT_SEASON') {
+  if (c.scopeMode === 'QUARTER') {
     c.catalogSource = 'MIKAN'
-    c.actionMode = 'AUTO_UPGRADE'
-    if (!c.id) c.name = '自动追当季新番'
-    loadMikanSeasons()
-  } else if (c.scopeMode === 'QUARTER') {
-    c.catalogSource = 'MIKAN'
-    c.actionMode = 'ARCHIVE_ONCE'
+    syncQuartersDefaultAction()
     loadMikanSeasons()
   } else {
-    c.catalogSource = 'DATE_RANGE'
+    c.catalogSource = 'DATE'
     syncDateRangeDefaultAction()
   }
+}
+
+function syncQuartersDefaultAction() {
+  const c = campaignForm.value
+  if (c.scopeMode !== 'QUARTER' || c.id) return
+  const range = quartersDateRange(c.mikanQuarters)
+  if (!range) return
+  const today = new Date().toISOString().slice(0, 10)
+  c.actionMode = range.endDate < today ? 'ARCHIVE_ONCE' : 'AUTO_UPGRADE'
 }
 
 function syncDateRangeDefaultAction() {
@@ -567,6 +578,16 @@ function syncDateRangeDefaultAction() {
   if (c.scopeMode !== 'DATE_RANGE' || !c.endDate) return
   const today = new Date().toISOString().slice(0, 10)
   c.actionMode = c.endDate < today ? 'ARCHIVE_ONCE' : 'AUTO_UPGRADE'
+}
+
+function changeQuarters(keys) {
+  const list = (keys || []).map(parseQuarterKey).filter(Boolean)
+  const normalized = effectiveQuarters({ mikanQuarters: list })
+  campaignForm.value.mikanQuarters = normalized
+  campaignForm.value.mikanYear = normalized[0]?.year || null
+  campaignForm.value.mikanSeason = normalized[0]?.season || ''
+  syncQuartersDefaultAction()
+  loadMikanPreview()
 }
 
 async function loadMikanSeasons() {
@@ -577,39 +598,43 @@ async function loadMikanSeasons() {
     mikanSeasons.value = data
     if (!data.length) { seasonError.value = '未获取到 Mikan 季度列表'; return }
     const c = campaignForm.value
-    if (c.scopeMode === 'CURRENT_SEASON') {
-      const current = data.find(s => s.current) || data[0]
+    const opts = mikanQuarterOptions(data)
+    if (!effectiveQuarters(c).length && opts.length) {
+      const current = opts.find(o => o.current) || opts[0]
+      c.mikanQuarters = [{ year: current.year, season: current.season }]
       c.mikanYear = current.year
       c.mikanSeason = current.season
-      await loadMikanPreview()
-      return
+      syncQuartersDefaultAction()
     }
-    if (!c.mikanYear || !mikanSeasons.value.some(s => s.year === c.mikanYear)) {
-      const current = data.find(s => s.current) || data[0]
-      c.mikanYear = current.year
-      c.mikanSeason = current.season
-    } else if (!mikanSeasonChoices(data, c.mikanYear).some(s => s.season === c.mikanSeason)) {
-      c.mikanSeason = mikanSeasonChoices(data, c.mikanYear)[0]?.season || ''
-    }
-    if (c.mikanYear && c.mikanSeason) await loadMikanPreview()
+    if (effectiveQuarters(c).length) await loadMikanPreview()
   } catch (e) {
     seasonError.value = `Mikan 目录暂不可用：${e?.message || '请稍后重试'}`
   } finally { seasonLoading.value = false }
 }
 
-function changeMikanYear() {
-  const choices = mikanQuarters.value
-  if (!choices.some(s => s.season === campaignForm.value.mikanSeason)) campaignForm.value.mikanSeason = choices[0]?.season || ''
-  loadMikanPreview()
-}
-
 async function loadMikanPreview() {
-  const c = campaignForm.value
-  if (!c.mikanYear || !c.mikanSeason) { seasonEntries.value = []; return }
+  const quarters = effectiveQuarters(campaignForm.value)
+  if (!quarters.length) { seasonEntries.value = []; return }
   previewLoading.value = true
   previewError.value = ''
   try {
-    seasonEntries.value = (await api.get(`${base}/mikan/preview?year=${c.mikanYear}&season=${encodeURIComponent(c.mikanSeason)}`)).data || []
+    const responses = await Promise.all(quarters.map(async q => ({
+      label: `${q.year}${q.season}`,
+      items: (await api.get(`${base}/mikan/preview?year=${q.year}&season=${encodeURIComponent(q.season)}`)).data || []
+    })))
+    const merged = new Map()
+    for (const group of responses) {
+      for (const item of group.items) {
+        if (!item?.mikanId) continue
+        const existing = merged.get(item.mikanId)
+        if (existing) {
+          if (!existing.quarterLabels.includes(group.label)) existing.quarterLabels.push(group.label)
+        } else {
+          merged.set(item.mikanId, { ...item, quarterLabels: [group.label] })
+        }
+      }
+    }
+    seasonEntries.value = [...merged.values()]
   } catch (e) {
     seasonEntries.value = []
     previewError.value = `无法加载季度预览：${e?.message || '请稍后重试'}`
@@ -642,7 +667,10 @@ async function saveCampaign() {
   try {
     const c = clone(campaignForm.value)
     if (c.scopeMode === 'QUARTER') {
-      const range = quarterDateRange(c.mikanYear, c.mikanSeason)
+      c.mikanQuarters = effectiveQuarters(c)
+      c.mikanYear = c.mikanQuarters[0]?.year || null
+      c.mikanSeason = c.mikanQuarters[0]?.season || ''
+      const range = quartersDateRange(c.mikanQuarters)
       if (range) { c.startDate = range.startDate; c.endDate = range.endDate }
     }
     if (c.id) await api.put(`${base}/campaigns/${c.id}`, { ...c, expectedRevision: c.revision })

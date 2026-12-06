@@ -27,13 +27,13 @@ public final class UpgradeModels {
         private String actionMode;
         private boolean includeBangumiSupplement;
         private Set<String> allowedTypes = new LinkedHashSet<>();
-        private Integer activeYear;
-        private String activeSeason;
         private Set<String> excludedMikanIds = new LinkedHashSet<>();
         private String state;
 
         public String effectiveScopeMode() {
-            return UpgradeSettings.blank(scopeMode) ? ("MIKAN".equals(catalogSource) ? "QUARTER" : "DATE_RANGE") : scopeMode;
+            if ("DATE_RANGE".equals(scopeMode) || "DATE".equals(catalogSource)) return "DATE_RANGE";
+            return "QUARTER".equals(scopeMode) || "CURRENT_SEASON".equals(scopeMode) || "MIKAN".equals(catalogSource)
+                    ? "QUARTER" : "DATE_RANGE";
         }
 
         public String effectiveActionMode() {
@@ -45,6 +45,21 @@ public final class UpgradeModels {
         }
         private Integer mikanYear;
         private String mikanSeason;
+        private List<QuarterSelection> mikanQuarters = new ArrayList<>();
+
+        @Data
+        @lombok.NoArgsConstructor
+        @lombok.AllArgsConstructor
+        public static class QuarterSelection {
+            private Integer year;
+            private String season;
+        }
+
+        public List<QuarterSelection> effectiveQuarters() {
+            if (mikanQuarters != null && !mikanQuarters.isEmpty()) return new ArrayList<>(mikanQuarters);
+            if (mikanYear != null && !UpgradeSettings.blank(mikanSeason)) return List.of(new QuarterSelection(mikanYear, mikanSeason));
+            return List.of();
+        }
         // Mikan ID -> verified Bangumi ID, scoped to this campaign.
         private Map<String,String> excludedMikanSubjects = new LinkedHashMap<>();
         public boolean excludesSubject(String subjectId) {

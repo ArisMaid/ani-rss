@@ -106,20 +106,20 @@ it('supports Route A local-first campaigns, offline quarter edits, mikanId exclu
     await flushPromises()
     const state = wrapper.vm.$.setupState
 
-    // 新建默认走自动追当季 + 本地媒体目录（无需 Emby）
+    // 新建默认走指定季度 + 本地媒体目录（无需 Emby），无自动追当季模式
     state.newCampaign()
     await flushPromises()
-    expect(state.campaignForm.scopeMode).toBe('CURRENT_SEASON')
+    expect(state.campaignForm.scopeMode).toBe('QUARTER')
     expect(state.campaignForm.actionMode).toBe('AUTO_UPGRADE')
     expect(state.campaignForm.libraryId).toBe('LOCAL')
-    expect(state.canSaveCampaign).toBe(true)
+    expect(state.canSaveCampaign).toBe(false)
 
     // 取消勾选在 Bangumi ID 查询失败时仍按 mikanId 保留排除
     await state.setCampaignTitle({ mikanId: '9001', title: '新番甲' }, false)
     expect(state.campaignForm.excludedMikanIds).toContain('9001')
 
-    // 编辑已有季度任务且未修改季度时，即使 Mikan 断网仍允许保存
-    state.editCampaign({ id: 'c1', name: '2026秋', scopeMode: 'QUARTER', catalogSource: 'MIKAN', mikanYear: 2026, mikanSeason: '秋', libraryId: 'LOCAL', policyId: 'p1', revision: 2, enabled: true })
+    // 编辑已有多季度任务且未修改季度集合时，即使 Mikan 断网仍允许保存
+    state.editCampaign({ id: 'c1', name: '2026夏秋', scopeMode: 'QUARTER', catalogSource: 'MIKAN', mikanQuarters: [{ year: 2026, season: '秋' }, { year: 2026, season: '夏' }], libraryId: 'LOCAL', policyId: 'p1', revision: 2, enabled: true })
     await flushPromises()
     expect(state.seasonError).toContain('Mikan 目录暂不可用')
     expect(state.canSaveCampaign).toBe(true)

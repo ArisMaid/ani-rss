@@ -112,13 +112,7 @@ public class SubjectCatalogProvider {
             if(trustCatalogMembership||repository.includedBinding(t.getId(),campaign.getId()).isEmpty()) {
                 Map<String,String> binding=new LinkedHashMap<>();
                 binding.put("targetId",t.getId()); binding.put("campaignId",campaign.getId());
-                if(mikanId!=null) {
-                    binding.put("mikanId",mikanId);
-                    if(campaign.getActiveYear()!=null&&"CURRENT_SEASON".equals(campaign.effectiveScopeMode())) {
-                        binding.put("mikanYear",campaign.getActiveYear().toString());
-                        binding.put("mikanSeason",campaign.getActiveSeason());
-                    }
-                }
+                if(mikanId!=null) binding.put("mikanId",mikanId);
                 String membership=trustCatalogMembership||"DATE_RANGE".equals(campaign.effectiveScopeMode())?"INCLUDED":"SUPPLEMENT";
                 repository.save("upgrade_target_campaigns",t.getId()+":"+campaign.getId(),t.getId(),null,membership,1,binding);
             }

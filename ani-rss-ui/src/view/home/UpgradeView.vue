@@ -157,8 +157,8 @@
         @prev-candidates="candidateOffset -= 50; loadCandidates()"
         @next-candidates="candidateOffset += 50; loadCandidates()"/>
 
-    <el-dialog v-model="targetDialog" title="作品映射与规则覆盖" center>
-      <el-scrollbar class="dialog-scroll" always>
+    <el-dialog v-model="targetDialog" title="作品映射与规则覆盖" top="6vh" center>
+      <el-scrollbar max-height="66vh" always>
         <div class="dialog-body">
           <el-form label-width="auto">
             <el-form-item label="输出目标">
@@ -200,8 +200,8 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="diagnosticsDialog" title="诊断、覆盖率与决策预演" center>
-      <el-scrollbar class="dialog-scroll" always>
+    <el-dialog v-model="diagnosticsDialog" title="诊断、覆盖率与决策预演" top="6vh" center>
+      <el-scrollbar max-height="66vh" always>
         <div class="dialog-body">
           <div class="diag-bar">
             <el-text size="small" type="info">全量作品目标：{{ status.coverageMetrics?.totalTargets || 0 }}（含暂停、无资源与待确认）</el-text>
@@ -228,8 +228,8 @@
       </el-scrollbar>
     </el-dialog>
 
-    <el-dialog v-model="detailDialog" :title="detailTitle" center>
-      <el-scrollbar class="dialog-scroll" always>
+    <el-dialog v-model="detailDialog" :title="detailTitle" top="6vh" center>
+      <el-scrollbar max-height="66vh" always>
         <div class="dialog-body">
           <template v-if="detailTitle === '候选证据' && correctionForm">
             <el-form label-width="auto">
@@ -455,7 +455,8 @@ async function loadCandidates() {
 async function reload() {
   loading.value = true
   try {
-    await Promise.all([loadStatus(), loadSettings(), loadPolicies(), loadPresetCatalog(), loadCampaigns(), loadTargets(), loadJobs()])
+    await Promise.all([loadStatus(), loadPolicies()])
+    await Promise.all([loadSettings(), loadPresetCatalog(), loadCampaigns(), loadTargets(), loadJobs()])
   } finally {
     loading.value = false
   }
@@ -961,8 +962,7 @@ onBeforeUnmount(stopTimer)
 .upgrade-tabs :deep(.el-tabs__header) { flex-shrink: 0; }
 .upgrade-tabs :deep(.el-tabs__content) { flex: 1; min-height: 0; overflow: hidden; border-radius: 8px; background: var(--el-bg-color); }
 .upgrade-tabs :deep(.el-tab-pane) { height: 100%; }
-.dialog-scroll { max-height: 66vh; }
-.dialog-body { padding: 4px 12px 12px 4px; display: flex; flex-direction: column; gap: 12px; }
+.dialog-body { padding: 4px 14px 16px 4px; display: flex; flex-direction: column; gap: 12px; }
 .diag-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .native-table { border: 1px solid var(--el-border-color-lighter); border-radius: 8px; overflow: hidden; }
 .pair-editor { width: 100%; display: flex; flex-direction: column; gap: 8px; }

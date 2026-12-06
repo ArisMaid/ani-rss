@@ -2,9 +2,10 @@
   <el-dialog
       :model-value="modelValue"
       :title="selectedTarget ? `${selectedTarget.title} · 版本与候选` : '作品详情'"
+      top="6vh"
       center
       @update:model-value="v => $emit('update:modelValue', v)">
-    <el-scrollbar class="dialog-scroll" always>
+    <el-scrollbar max-height="68vh" always>
       <div v-if="selectedTarget" class="dialog-body">
         <div class="detail-header">
           <div class="coverage-chips">
@@ -122,8 +123,7 @@ watch(() => props.selectedTarget?.id, () => { innerTab.value = 'candidates' })
 </script>
 
 <style scoped>
-.dialog-scroll { max-height: 68vh; }
-.dialog-body { padding: 4px 12px 12px 4px; display: flex; flex-direction: column; gap: 12px; }
+.dialog-body { padding: 4px 14px 16px 4px; display: flex; flex-direction: column; gap: 12px; }
 .detail-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--el-fill-color-light); }
 .coverage-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .inline-actions { display: flex; align-items: center; gap: 6px; }

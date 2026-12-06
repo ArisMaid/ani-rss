@@ -2,9 +2,10 @@
   <el-dialog
       :model-value="modelValue"
       :title="policyForm.id ? '编辑质量规则' : '新建质量规则'"
+      top="6vh"
       center
       @update:model-value="v => $emit('update:modelValue', v)">
-    <el-scrollbar class="dialog-scroll" always>
+    <el-scrollbar max-height="68vh" always>
       <div class="dialog-body">
         <div class="quick-bar">
           <div class="quick-preset-row">
@@ -414,8 +415,7 @@ async function runSimulate() {
 </script>
 
 <style scoped>
-.dialog-scroll { max-height: 68vh; }
-.dialog-body { padding: 4px 12px 12px 4px; display: flex; flex-direction: column; gap: 14px; }
+.dialog-body { padding: 4px 14px 16px 4px; display: flex; flex-direction: column; gap: 14px; }
 .quick-bar { padding: 12px; border-radius: 10px; background: var(--el-fill-color-light); display: flex; flex-direction: column; gap: 10px; }
 .preset-select { width: 100%; }
 .chip-groups { display: flex; flex-direction: column; gap: 6px; }

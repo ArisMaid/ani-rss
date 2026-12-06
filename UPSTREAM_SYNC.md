@@ -2,6 +2,8 @@
 
 ## 当前上游基线：v3.3.3
 
+本地修订 `3.3.3.84` 完成自动化洗版体验重构、质量规则预设扩容与原生 UI 统一（继续保持 SQLite Schema v12 零 DDL 迁移与首屏包体预算）：首次空库幂等预置「当季追更 · 均衡默认」规则并设为默认；修复 `atTopQuality()` 首维度早退停扫与下划线词边界语言漏检/双语识别/前置标签截断；扩展 `groupTiers` 字幕组梯队并列、字幕格式/色深/HDR/音频/TV 与流媒体源/关键词/单集体积与合集策略，内置字幕组扩容至 34 组、场景规则预设扩容至 8 套并新增 `POST /v2/upgrade/policies/simulate` 真实标题试跑接口；前端拆分为 8 个模块化组件并确立 5 个职责单一独立 Tab，消灭普通路径手写 JSON。详见[体验与规则预设重构决策记录](.agents/notes/implemented/architecture/2026-12-06-auto-upgrade-ux-presets-redesign.md)与[本次更新](UPDATE.md)。
+
 本地修订 `3.3.3.83` 完成自动化洗版模块「路线 A」全链路重构（保持 SQLite Schema v12 零 DDL 迁移）：新增本地媒体目录一等库存（`LOCAL`）解除 Emby 强依赖，开放「自动追当季 / 指定季度 / 自定义时间段」三模式与 `ARCHIVE_ONCE` / `AUTO_UPGRADE` 分层动作、任务软删除、偷跑/跨季半年番保留、自动完结降频与达顶配停扫；升级质量比较为“已知优于未知 + 双未知穿透下比”并补齐 `[Baha]`/`[中字]` 与 `SOURCE`/`CORRECTION` 默认维度；实现基于 `Bangumi subjectId` 的手动订阅让权与一键接管、目标级提交隔离、`CLEANUP_PENDING` 人工收口、跨盘拷贝移出全局锁、做种旧版 `SUPERSEDED_SEEDING` 退役与 Transmission/Aria2/通知修复，并重塑前端 `UpgradeView.vue`。详见[路线 A 重构决策记录](.agents/notes/implemented/architecture/2026-12-02-auto-upgrade-route-a-refactor.md)与[本次更新](UPDATE.md)。
 
 fork `3.3.3.82` 按功能对照上游 `v3.3.2–v3.3.3`（`22f98c03`）同步，不整体合并。覆盖 Bangumi 搜索、合集下载、订阅管理、下载预览、批量添加与日志列的弹窗/响应式排版优化、`NotificationController` 未知类型保护与前端 `getLabel` 兜底文案，以及 Spring AI `2.1.0` 正式版、Hutool `5.8.48`、ical4j `4.5.0`、CommonMark `0.33.0`、tmdb-api `1.0.11`、jsoup `1.24.1`、springdoc `3.2.1`、Element Plus `2.14.9`、Vite `8.4.0` 依赖更新。

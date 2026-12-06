@@ -32,9 +32,10 @@ class TargetIsolatedCommitTest {
 
     @BeforeEach void configure() throws Exception {
         previousConfig=System.getProperty("CONFIG");
+        original=ConfigUtil.snapshot();
         System.setProperty("CONFIG",temporary.resolve("config").toString());
         DatabaseManager.close();
-        original=ConfigUtil.snapshot();
+        ConfigUtil.load();
         library=Files.createDirectory(temporary.resolve("library"));
         staging=Files.createDirectory(temporary.resolve("staging"));
         var settings=new UpgradeSettings();
@@ -56,10 +57,11 @@ class TargetIsolatedCommitTest {
     }
 
     @AfterEach void restore() {
-        original.setUpgradeModeRevision(ConfigUtil.snapshot().getUpgradeModeRevision());
-        ConfigUtil.sync(original);
         DatabaseManager.close();
         if(previousConfig==null) System.clearProperty("CONFIG"); else System.setProperty("CONFIG",previousConfig);
+        ConfigUtil.load();
+        original.setUpgradeModeRevision(ConfigUtil.snapshot().getUpgradeModeRevision());
+        ConfigUtil.sync(original);
         ani.rss.util.basic.LogUtil.loadLogback();
     }
 

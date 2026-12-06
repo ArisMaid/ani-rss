@@ -2,6 +2,8 @@
 
 ## 当前上游基线：v3.3.3
 
+本地修订 `3.3.3.85` 优化自动化洗版弹窗滚动适配、Mikan 宽版 3 列网格目录挑选与多选季度支持：修复 6 处弹窗 `<el-scrollbar max-height>` 滚动与首次默认规则加载顺序；移除 `CURRENT_SEASON`（自动追当季）范围模式，保留 `QUARTER` 与 `DATE_RANGE`，并将 `QUARTER` 升级为支持多选 1–24 个季度（按 `mikanId` 合并去重、向后兼容旧单季度字段，保持 SQLite Schema v12 零 DDL 迁移）。详见[本次更新](UPDATE.md)。
+
 本地修订 `3.3.3.84` 完成自动化洗版体验重构、质量规则预设扩容与原生 UI 统一（继续保持 SQLite Schema v12 零 DDL 迁移与首屏包体预算）：首次空库幂等预置「当季追更 · 均衡默认」规则并设为默认；修复 `atTopQuality()` 首维度早退停扫与下划线词边界语言漏检/双语识别/前置标签截断；扩展 `groupTiers` 字幕组梯队并列、字幕格式/色深/HDR/音频/TV 与流媒体源/关键词/单集体积与合集策略，内置字幕组扩容至 34 组、场景规则预设扩容至 8 套并新增 `POST /v2/upgrade/policies/simulate` 真实标题试跑接口；前端拆分为 8 个模块化组件并确立 5 个职责单一独立 Tab，消灭普通路径手写 JSON。详见[体验与规则预设重构决策记录](.agents/notes/implemented/architecture/2026-12-06-auto-upgrade-ux-presets-redesign.md)与[本次更新](UPDATE.md)。
 
 本地修订 `3.3.3.83` 完成自动化洗版模块「路线 A」全链路重构（保持 SQLite Schema v12 零 DDL 迁移）：新增本地媒体目录一等库存（`LOCAL`）解除 Emby 强依赖，开放「自动追当季 / 指定季度 / 自定义时间段」三模式与 `ARCHIVE_ONCE` / `AUTO_UPGRADE` 分层动作、任务软删除、偷跑/跨季半年番保留、自动完结降频与达顶配停扫；升级质量比较为“已知优于未知 + 双未知穿透下比”并补齐 `[Baha]`/`[中字]` 与 `SOURCE`/`CORRECTION` 默认维度；实现基于 `Bangumi subjectId` 的手动订阅让权与一键接管、目标级提交隔离、`CLEANUP_PENDING` 人工收口、跨盘拷贝移出全局锁、做种旧版 `SUPERSEDED_SEEDING` 退役与 Transmission/Aria2/通知修复，并重塑前端 `UpgradeView.vue`。详见[路线 A 重构决策记录](.agents/notes/implemented/architecture/2026-12-02-auto-upgrade-route-a-refactor.md)与[本次更新](UPDATE.md)。

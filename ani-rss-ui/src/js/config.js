@@ -88,7 +88,7 @@ export let configData = {
     "trackersUpdateUrls": "https://cf.trackerslist.com/best.txt",
     "notificationTemplate": "",
     "autoUpdate": false,
-    "version": "3.3.3.84",
+    "version": "3.3.3.85",
     "bgmImageSize": "medium",
     "customCss": "",
     "customJs": "",
